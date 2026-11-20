@@ -78,7 +78,7 @@
       :column="columnConfigTarget"
       :add="columnConfigAddMode"
       :siblings="defs"
-      :caps="{ width: true }"
+      :caps="{ width: true, percent: true }"
       @confirm="onColumnConfigConfirm"
       @add="onColumnConfigAdd"
       @remove="onColumnConfigRemove"
@@ -164,7 +164,7 @@ const releaseSelection = () => {
   });
 };
 
-/** 站点明暗：列级字色亮暗各一档（见 useEntrySheet 的 FONT_MUTED / FONT_REGION），下发时按它取值 */
+/** 站点明暗：下发给 Univer 做画布/浮层反色；数据区字色已统一，不再按列分档 */
 const isDarkTheme = () => document.documentElement.classList.contains('dark');
 
 /**
@@ -182,8 +182,8 @@ const applyChrome = () => {
   sheetApi.writeHeader(defs.value);
   sheetApi.applyColumnWidths(defs.value);
   sheetApi.applyColumnVisibility(defs.value);
-  // 列级格式（数字右对齐 / 日期灰 / 院区主色）：列类型变了必须重下发，否则旧类型留下的对齐与字色会残留
-  sheetApi.applyColumnFormats(defs.value, isDarkTheme());
+  // 列级格式（数字右对齐 / 其余左对齐；字色统一）：列类型变了必须重下发，否则旧对齐会残留
+  sheetApi.applyColumnFormats(defs.value);
   formattedRows = sheetApi.dataRowCount();
   sheetApi.applyDataValidation(defs.value);
   // 只冻结表头行，不冻结任何列（首列冻结已按需求去掉）
@@ -465,12 +465,9 @@ let themeObserver: MutationObserver | null = null;
 const syncTheme = () => {
   const dark = isDarkTheme();
   sheetApi.setDark(dark);
-  // 表头底色写的是「亮色值」，暗黑由 Univer 反色统一处理，理论上无需重下发；
-  // 但切主题会触发整体重绘，这里重写一次保证加粗/居中/底色在切换后仍一致（幂等、代价小）。
+  // 表头底色写的是「亮色值」，暗黑由 Univer 反色统一处理；重写一次保证加粗/居中/底色一致。
+  // 必填星号是固定红（明暗底都够读），不随主题变，所以这里不需要重下发列级格式。
   sheetApi.writeHeader(defs.value);
-  // 列级字色是亮暗两档（日期灰 / 院区主色各一套），切主题必须重下发，
-  // 否则深色面板上还挂着亮色档的主色（#2b5cf6 在近黑底上对比度不够）
-  sheetApi.applyColumnFormats(defs.value, dark);
 };
 
 // ===================== 初始化 =====================
@@ -544,6 +541,10 @@ onBeforeUnmount(() => {
 watch(
   () => sheetApi.revision.value,
   () => {
+    // 百分比列：画布直接输入的无 % 值先归一成「xxx%」文本格，再读回校验/统计。
+    // 写回本身会再触发一次 revision，但归一幂等（带 % 的值不再改写），不会自激；
+    // 这里若提前 return 会让本轮校验拿到未归一的旧值，故只跳过统计刷新、后续照常走。
+    sheetApi.normalizePercentCells(defs.value);
     totalRows.value = sheetApi.dataRowCount();
     const records = sheetApi.readRecords(defs.value);
     countDirty(records);
@@ -553,10 +554,10 @@ watch(
     });
     prevSigs = records.map(signatureOf);
     if (changed.length) rules.revalidateRows(defs.value, changed);
-    // 行数涨了（录入到空行 / 粘贴一片）→ 补刷列级格式，新行否则没有对齐与字色。
+    // 行数涨了（录入到空行 / 粘贴一片）→ 补刷列对齐，新行否则没有对齐。
     // 样式写入本身会再触发一次 revision，那时行数已与 formattedRows 相等，不会自激循环。
     if (totalRows.value > formattedRows) {
-      sheetApi.applyColumnFormats(defs.value, isDarkTheme());
+      sheetApi.applyColumnFormats(defs.value);
       formattedRows = totalRows.value;
     }
   },

@@ -18,7 +18,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import * as XLSX from 'xlsx';
 import { HEADER_ROW, displayTextOf, isBlank, normalizeDate, fromCellValue, type ColDef, type EntryRecord } from './schema';
 import { findRegionByName } from './region-data';
-import { formatDate, pad2 } from '@/utils/bi-entry';
+import { formatDate, normalizePercentInput, pad2 } from '@/utils/bi-entry';
 import type { EntrySheet } from './useEntrySheet';
 
 /** 导入单格归一化结果：ok=false 表示该值不符合列类型（由调用方跳过并计数） */
@@ -47,6 +47,11 @@ const normalizeImportValue = (def: ColDef, raw: unknown): ImportCell => {
     }
     const norm = normalizeDate(String(raw));
     return norm ? { ok: true, value: norm } : { ok: false };
+  }
+  if (def.type === 'percent') {
+    if (isBlank(raw)) return { ok: true, value: '' };
+    // 与手工录入同一口径：带 % 原样，不带 % 按 ×100 归一
+    return { ok: true, value: normalizePercentInput(raw) };
   }
   if (def.type === 'select') {
     const s = isBlank(raw) ? '' : String(raw).trim();

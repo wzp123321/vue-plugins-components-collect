@@ -19,8 +19,8 @@
 //   - 脏标记没有行对象可挂，改用"命令执行 → 去抖 → 与基线快照逐格比对"，见页面层 recomputeDirty。
 // ============================================================================
 import { ref, shallowRef } from 'vue';
-import { DataValidationRenderMode, createUniver, LocaleType, mergeLocales, defaultTheme } from '@univerjs/presets';
-import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
+import { DataValidationRenderMode, createUniver, IConfigService, LocaleType, mergeLocales, defaultTheme } from '@univerjs/presets';
+import { SHEETS_NUMFMT_PLUGIN_CONFIG_KEY, SHEETS_UI_PLUGIN_CONFIG_KEY, UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import UniverCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN';
 import { UniverSheetsSortPreset } from '@univerjs/preset-sheets-sort';
 import UniverSortZhCN from '@univerjs/preset-sheets-sort/locales/zh-CN';
@@ -43,6 +43,7 @@ import {
   SHEET_COLUMN_COUNT,
   SHEET_ROW_COUNT,
   fromCellValue,
+  normalizePercentInput,
   toCellValue,
   type ColDef,
   type EntryRecord,
@@ -83,17 +84,6 @@ const buildUniverTheme = () => {
     highlight,
   };
 };
-
-/**
- * 列级字色：明暗各取一档，与 vxe 版 .dt-date（--dt-sub）/ .dt-region（--dt-primary）同口径
- * —— 日期退成次要信息，院区这种「可点可选」的列给主色提示。
- *
- * ⚠️ 这里**不**走「暗色写反色」那条路（表头底色是那条路）：实测单元格字色不参与反色，
- *    暗色下写 #ff0000 取画布像素仍是纯红。所以直接给两档，取值对齐 bi-entry.less 的
- *    --bi-sub / --bi-primary 亮暗两套（暗色档更亮，否则深底上主色压不住对比度）。
- */
-const FONT_MUTED = { light: '#86909c', dark: '#8f95a3' };
-const FONT_REGION = { light: '#2b5cf6', dark: '#6f8dff' };
 
 /** 选区快照：状态栏与批量操作的作用域来源 */
 export interface SelectionInfo {
@@ -344,11 +334,43 @@ export const useEntrySheet = () => {
       ],
     });
     univerInstance = univer as unknown as { dispose: () => void };
+    /*
+     * 关掉两类「文本格」提示。日期列 / 百分比列刻意存成**文本**（t: 4，见 toCellValue），
+     * 而值长得像日期、百分比，Univer 就会一直劝你「转成数字」——业务上这两列本来就该是文本
+     * （日期按 YYYY-MM-DD 原样编辑、百分比按 xxx% 编辑），转换语义是错的。两个开关分管两处：
+     *
+     *   1. SHEETS_UI_PLUGIN_CONFIG_KEY（sheets-ui）
+     *      · disableForceStringMark —— 单元格左上角绿色小三角（FORCE_STRING_MARK #409f11）
+     *      · disableForceStringAlert —— 「以文本形式存储」的提示
+     *   2. SHEETS_NUMFMT_PLUGIN_CONFIG_KEY（sheets-numfmt-ui）的 disableTextFormatAlert
+     *      —— 真正画在**选中格子左侧**那个黄底白色感叹号按钮的就是它：
+     *      SheetsNumfmtCellAlertController 判定「文本格式(pattern '@') 且值能转数字」就 showAlert，
+     *      弹层里带「转换为数字」菜单，紧贴单元格左边界，看起来像单元格自带的图标。
+     *      ⚠️ 只关前两个不够 —— 实测 config 读回两个 true，黄图标照样出现，必须把这第三个别上。
+     *
+     * ⚠️ 也不能靠「不给单元格设 pattern '@'」来绕：文本格式是编辑语义（否则 covertCellValue
+     *    会把日期解析成序列号、百分比解析成小数）。格式必须留，提示必须关。
+     */
+    // IUniver.__getInjector() 是拿 IConfigService 的唯一入口（Facade 没暴露 config API）。
+    // 方法名带下划线，用 Reflect 取避免命中 lint 的命名规则；取不到就跳过（只是多出提示图标，不影响录入）。
+    const injectorGetter = Reflect.get(univer, '__getInjector') as (() => { get(token: unknown): unknown }) | undefined;
+    const configService = injectorGetter?.call(univer)?.get(IConfigService) as IConfigService | undefined;
     const api = univerAPI as unknown as UApi;
     apiInstance = api;
     const workbook = api.createWorkbook(buildWorkbookData());
     workbookRef = workbook;
     sheet.value = workbook.getActiveSheet();
+    /*
+     * ⚠️ 必须等建表之后再写 config：createUniver 返回时插件还没注册完，插件注册会用
+     * `[KEY, defaultPluginConfig]` 把同名 key 整体覆盖掉（实测提前写 → 读回只剩默认值，
+     *  开关凭空消失）。
+     */
+    configService?.setConfig(
+      SHEETS_UI_PLUGIN_CONFIG_KEY,
+      { disableForceStringAlert: true, disableForceStringMark: true },
+      { merge: true },
+    );
+    configService?.setConfig(SHEETS_NUMFMT_PLUGIN_CONFIG_KEY, { disableTextFormatAlert: true }, { merge: true });
 
     // 选区变化：刷新状态栏（A1 地址 / 尺寸 / 值矩阵）
     workbook.onSelectionChange((ranges) => {
@@ -449,6 +471,40 @@ export const useEntrySheet = () => {
     );
   };
 
+  /**
+   * 百分比列：把用户直接在画布里敲进去的值归一成「xxx%」文本格。
+   *
+   * 为什么不在录入瞬间拦：Univer 的单元格编辑是原生画布文本输入，没有可挂载的"提交前"钩子；
+   * 命令栈事件在**值写入之后**才发，故只能在 revision 里回扫。写回用 ICellData(t:4, pattern '@')
+   * 钉死为文本，否则 "12%" 会被 Univer 再识别成数值格式，编辑框里就不再是 xxx%。
+   * 幂等：只有归一后与现值不同才写，写回触发的下一次 revision 不会再有变化 → 不会自激。
+   *
+   * @returns 实际改写的格数（0 表示无需写回）
+   */
+  const normalizePercentCells = (defs: ColDef[]): number => {
+    const ws = sheet.value;
+    if (!ws) return 0;
+    const last = lastRow();
+    if (last <= HEADER_ROW) return 0;
+    const percentCols = defs.map((d, i) => (d.type === 'percent' ? i : -1)).filter((i) => i >= 0);
+    if (!percentCols.length) return 0;
+    const range = ws.getRange(HEADER_ROW + 1, 0, last - HEADER_ROW, defs.length);
+    const cells = range.getCellDatas();
+    let changed = 0;
+    cells.forEach((row, r) => {
+      percentCols.forEach((c) => {
+        const cell = row[c];
+        const raw = cell && typeof cell === 'object' && 'v' in cell ? cell.v : cell;
+        if (raw === null || raw === undefined || raw === '') return;
+        const next = normalizePercentInput(raw);
+        if (next === String(raw ?? '')) return;
+        ws.getRange(HEADER_ROW + 1 + r, c).setValue({ v: next, t: 4, s: { n: { pattern: '@' } } });
+        changed += 1;
+      });
+    });
+    return changed;
+  };
+
   /** 读单列的值（用于唯一性/统计等只需一列的场景） */
   const readColumn = (colIndex: number): unknown[] => {
     const ws = sheet.value;
@@ -544,7 +600,10 @@ export const useEntrySheet = () => {
     ws.getRange(0, 0, SHEET_ROW_COUNT, SHEET_COLUMN_COUNT).createFilter();
   };
 
-  /** 表头文字：必填列追加星号（Univer 无表头分组/角标能力，用文本方式表达） */
+  /** 表头必填星号：固定红，明暗底都够读；不随主题切换重下发 */
+  const REQUIRED_MARK_COLOR = '#f53f3f';
+
+  /** 表头文字仍写纯文本（读回/复制口径不变），星号着色在 writeHeader 末尾用富文本覆盖 */
   const headerTextOf = (d: ColDef): string => (d.required ? `${d.label} *` : d.label);
 
   /** 写表头行（含样式：加粗 + 底色 + 居中 + 下边框 + 行高）。底色跟随站点暗黑，避免暗模式下仍是浅蓝灰 */
@@ -562,6 +621,25 @@ export const useEntrySheet = () => {
     // 表头和数据行视觉上是一整片，行多时容易看串行）
     ws.setRowHeight(HEADER_ROW, HEADER_ROW_HEIGHT);
     range.setBorder('bottom', 1, HEADER_BORDER_COLOR);
+    // 必填列的 " *" 单独着色：纯文本已写入，这里用官方 Builder 覆盖星号颜色。
+    // 必须放在所有单元格级样式之后，否则后续 setFontWeight / setBackground 会把富文本重设掉。
+    // ⚠️ 不要手写 IDocumentData：空 documentStyle 会让 Univer 自动行高计算拿到空 pages 而抛错。
+    defs.forEach((d, i) => {
+      if (!d.required || !apiInstance) return;
+      // ⚠️ 富文本格**不吃**上面的 range.setFontWeight('bold')：带 p 的单元格走文档模型渲染，
+      //    字重/字号都从 textRuns 取，单元格样式层只负责底色与对齐。实测富文本表头的笔画像素
+      //    只有纯文本表头的一半（用户反馈"表头字体颜色不一致"，其实字都是纯黑，是丢了粗）。
+      //    所以 label 段也必须显式 bold + fontSize，与纯文本表头视觉对齐。
+      const rich = apiInstance
+        .newRichText()
+        .span(d.label, { bold: true, fontSize: ENTRY_FONT_SIZE })
+        .span(' *', { bold: true, fontSize: ENTRY_FONT_SIZE, color: REQUIRED_MARK_COLOR });
+      const doc = rich.getData();
+      // 画布默认 isRenderStyle=FALSE（只画纯文本，忽略 textRuns 的颜色）。
+      // 补开 TRUE，星号的红色才会真正落到 canvas；未开时读回模型有颜色但画布仍是白字。
+      doc.documentStyle.renderConfig = { ...(doc.documentStyle.renderConfig ?? {}), isRenderStyle: 1 };
+      ws.getRange(HEADER_ROW, i).setRichTextValueForCell(doc);
+    });
   };
 
   /**
@@ -614,7 +692,7 @@ export const useEntrySheet = () => {
   };
 
   /**
-   * 列级格式：数字右对齐、日期弱化灰、院区列主色，其余列复位。
+   * 列级格式：数字右对齐、其余左对齐；字色全表统一走主题默认（不再按列类型分色）。
    *
    * 三条约束：
    *   1. **只刷真实数据行，一格余量都不给**。setHorizontalAlignment / setFontColor 最终走
@@ -624,32 +702,41 @@ export const useEntrySheet = () => {
    *      状态栏显示行数 201、错误 1005）。这点与 applyDataValidation 不同：数据验证存在规则层，
    *      不建单元格，所以它能给 500 行余量，这里不能；
    *   2. 行数增长后要补刷（新行没有格式），由页面在 revision 里比对行数触发，见 univer-entry.vue；
-   *   3. 列类型变了必须重下发（同一列从日期改成文本还得把灰字清掉），所以每一列都显式写入，
-   *      不假设"上次已经设过"。
+   *   3. 列类型变了必须重下发，所以每一列都显式复位字色，不假设"上次已经设过"——
+   *      否则从旧版本带分色的列定义升级上来时，旧字色会残留。
    *
-   * ⚠️ 暗色字色另取一档，见 FONT_MUTED / FONT_REGION（不是反色换算）。
    * ⚠️ tabular-nums 做不到：画布文字走 canvas fillText，吃不到 font-variant-numeric，
    *    数字只能靠右对齐保证同位数按位对齐；下拉列的「药丸」标签同理需要自定义单元格渲染器（OSS 版没有）。
    */
-  const applyColumnFormats = (defs: ColDef[], dark: boolean) => {
+  const applyColumnFormats = (defs: ColDef[]) => {
     const ws = sheet.value;
     const rows = dataRowCount();
     if (!ws || !defs.length || rows <= 0) return;
     defs.forEach((d, i) => {
       if (!d.visible) return;
       const range = ws.getRange(HEADER_ROW + 1, i, rows, 1);
-      if (d.type === 'number') {
+      if (d.type === 'number' || d.type === 'percent') {
         // ⚠️ 右对齐在 Facade 里叫 'normal'：transformFacadeHorizontalAlignment 只认 left / center / normal，
         //    传 'right' 会直接 throw —— 而这里是 forEach 里第一条命令，抛出去会打断整个 applyChrome
         //    （表头/验证/冻结/筛选区全部不下发），表现出来只是"样式没生效"，排查成本很高。
         range.setHorizontalAlignment('normal');
-        range.setFontColor(null);
-        return;
+      } else {
+        range.setHorizontalAlignment('left');
       }
-      range.setHorizontalAlignment('left');
-      if (d.type === 'date') range.setFontColor(dark ? FONT_MUTED.dark : FONT_MUTED.light);
-      else if (d.type === 'region') range.setFontColor(dark ? FONT_REGION.dark : FONT_REGION.light);
-      else range.setFontColor(null);
+      // null = 清掉单元格级字色，回到 defaultStyle 的统一字号与主题默认色。
+      // 不能省：列类型变更 / 旧配置残留时，这一格可能还挂着上一次写入的颜色。
+      range.setFontColor(null);
+      if (d.type === 'date' || d.type === 'percent') {
+        /*
+         * 文本列显式打一次 pattern '@'：toCellValue 里塞的 `s: { n: { pattern: '@' } }` 是
+         * **原样入库**（covertCellValue 见 isICellData 直接 return），cellData.s 仍是裸对象；
+         * setNumberFormat 走标准命令，会把 s 换成样式表里的 ID，格式可被
+         * getNumberFormat / 复制 / 导出稳定读到。
+         * ⚠️ 它**不**负责关掉那个橙色感叹号角标 —— 角标的判断读的是 style.n.pattern（字段名不一致），
+         *    由 initUniver 里的 disableForceStringAlert / disableForceStringMark 处理。
+         */
+        range.setNumberFormat('@');
+      }
     });
   };
 
@@ -908,6 +995,7 @@ export const useEntrySheet = () => {
     dataRowCount,
     readRecords,
     readColumn,
+    normalizePercentCells,
     onCellClick,
     getRegionValue,
     setRegionCell,

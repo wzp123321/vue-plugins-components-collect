@@ -25,6 +25,7 @@ import {
   DATE_PATTERN,
   displayTextOf,
   isBlank,
+  percentNumber,
   rowIsEmpty,
   sigValueOf,
   type ColDef,
@@ -164,6 +165,12 @@ export const useEntryRules = (sheetApi: EntrySheet) => {
           else if (d.rules?.integer && !Number.isInteger(n)) msg = `${d.label}需为整数`;
           else if (d.rules?.min !== undefined && n < d.rules.min) msg = `${d.label}不能小于 ${d.rules.min}`;
           else if (d.rules?.max !== undefined && n > d.rules.max) msg = `${d.label}不能大于 ${d.rules.max}`;
+        }
+        if (d.type === 'percent') {
+          const n = percentNumber(value);
+          if (n === null) msg = `${d.label}需为百分比（如 12%）`;
+          else if (d.rules?.min !== undefined && n < d.rules.min) msg = `${d.label}不能小于 ${d.rules.min}%`;
+          else if (d.rules?.max !== undefined && n > d.rules.max) msg = `${d.label}不能大于 ${d.rules.max}%`;
         }
         if (!msg && d.type === 'date' && !DATE_PATTERN.test(String(value))) msg = `${d.label}格式应为 YYYY-MM-DD`;
         if (!msg && d.type === 'select' && d.options?.length && !d.options.includes(String(value))) {

@@ -86,7 +86,7 @@ export interface Snap {
 }
 
 // 列类型 → 中文文案，多处下拉/标签展示复用
-export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区' };
+export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区', percent: '百分比' };
 
 // 示例数据字典常量（useGridCore.genSampleRows 生成员工主数据用）
 export const DEPARTMENTS = ['研发', '市场', '财务', '人事', '运营'];

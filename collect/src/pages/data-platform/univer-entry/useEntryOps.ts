@@ -258,10 +258,12 @@ export const useEntryOps = (
   const moveColumn = (index: number, dir: -1 | 1) => {
     const target = index + dir;
     if (target < 0 || target >= defs.value.length) return;
+    // 必须先按旧 defs 读出数据：readRecords 按列下标取格，defs 一换位下标映射就失效，
+    // 后读会把每格当成新列的类型重新解析（文本列的数字解析成空、数字列的文本解析成文本）
+    const records = sheetApi.readRecords(defs.value);
     const next = defs.value.slice();
     [next[index], next[target]] = [next[target], next[index]];
     defs.value = next;
-    const records = sheetApi.readRecords(defs.value);
     sheetApi.writeRecords(defs.value, records);
     rebuild();
   };

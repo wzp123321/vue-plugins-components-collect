@@ -42,8 +42,8 @@
             <el-input v-model="draft.label" maxlength="20" placeholder="表头显示的列名，如 姓名" />
           </el-form-item>
           <el-form-item label="数据类型">
-            <el-radio-group v-model="draft.type" class="bcd-types">
-              <el-radio-button v-for="t in TYPES" :key="t.value" :value="t.value">
+            <el-radio-group v-model="draft.type" class="bcd-types" :style="{ '--bcd-type-cols': visibleTypes.length }">
+              <el-radio-button v-for="t in visibleTypes" :key="t.value" :value="t.value">
                 {{ t.label }}
               </el-radio-button>
             </el-radio-group>
@@ -78,15 +78,18 @@
             </el-form-item>
           </template>
 
-          <template v-else-if="draft.type === 'number'">
-            <el-form-item label="数值范围">
+          <template v-else-if="draft.type === 'number' || draft.type === 'percent'">
+            <el-form-item :label="draft.type === 'percent' ? '百分比范围（%）' : '数值范围'">
               <div class="bcd-range">
                 <el-input-number v-model="minRule" :controls="false" placeholder="最小" />
                 <span class="bcd-range__sep">~</span>
                 <el-input-number v-model="maxRule" :controls="false" placeholder="最大" />
               </div>
             </el-form-item>
-            <el-form-item>
+            <p v-if="draft.type === 'percent'" class="bcd-note">
+              输入不带 % 时按「数值 ×100」展示（输 12 → 1200%），带 % 则原样展示；范围按百分号前的数判定。
+            </p>
+            <el-form-item v-if="draft.type === 'number'">
               <el-checkbox v-model="integerRule">只允许整数</el-checkbox>
             </el-form-item>
           </template>
@@ -243,13 +246,14 @@ const emit = defineEmits<{
   (e: 'add', draft: Omit<ColumnDraft, 'field'>): void;
 }>();
 
-/** 五种列类型：这是产品口径，不跟随各引擎的类型枚举命名 */
+/** 列类型：这是产品口径，不跟随各引擎的类型枚举命名（percent 目前仅 Univer 支持） */
 const TYPES: { value: ColType; label: string }[] = [
   { value: 'text', label: '文本' },
   { value: 'number', label: '数字' },
   { value: 'select', label: '下拉' },
   { value: 'date', label: '日期' },
   { value: 'region', label: '院区' },
+  { value: 'percent', label: '百分比' },
 ];
 
 /** 日期格式预设：存储恒为 YYYY-MM-DD，这里只决定展示与编辑框呈现 */
@@ -276,6 +280,8 @@ const draft = reactive<DraftState>({
 });
 
 const caps = computed<ColumnCaps>(() => props.caps ?? {});
+/** 当前引擎可用的类型：percent 只有 caps.percent 打开才出现（另两套未实现，不能给假选项） */
+const visibleTypes = computed(() => TYPES.filter((t) => t.value !== 'percent' || caps.value.percent));
 const otherColumns = computed(() => (props.siblings ?? []).filter((s) => s.field !== draft.field));
 
 /** 新增模式由 add 显式指定：column 为空还可能是「列已被删除」，两者不能混为一谈 */
@@ -298,6 +304,8 @@ const typeHint = computed(() => {
       return '单元格点一下弹选项';
     case 'number':
       return '可限定取值区间';
+    case 'percent':
+      return '输入自动补 % 展示';
     case 'date':
       return '按格式显示与校验';
     case 'region':
@@ -521,10 +529,10 @@ const onRemove = () => {
   color: var(--bi-sub);
 }
 
-/* ===== 类型 chip：五等分，一眼看全五种，不用展开 select ===== */
+/* ===== 类型 chip：按引擎支持的类型数动态分列（5 类→5 列，6 类→3 列两行） ===== */
 .bcd-types {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(var(--bcd-type-cols, 5), 1fr);
   gap: 6px;
   width: 100%;
 }

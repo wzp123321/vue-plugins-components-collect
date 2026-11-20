@@ -13,11 +13,13 @@
 - 旧 `color.less` 的 `--color-*`（Ant蓝+纯黑透明度）仍被部分老页用，与 ai-* 不统一（次要、范围大）。
 
 ## 四套 BI 录入台（vxe/VTable/Univer/Tabulator，并列主线）
-- 列类型只四类；共用 `src/utils/bi-entry.ts` 纯函数（口径改一处）。单列配置 UI 一份 `bi-column-drawer/`；列设置列表一份 `bi-column-manager/`（class=bi-dlg）。三套只做映射+传 caps{frozen/group/width/required/retype/add}，别各写。
+- 列类型：文本/数字/下拉/日期，另加**百分比 percent**（仅 Univer 开放，值就是「12%」这种文本格，输入不带 % 则 ×100）；共用 `src/utils/bi-entry.ts` 纯函数（口径改一处）。单列配置 UI 一份 `bi-column-drawer/`；列设置列表一份 `bi-column-manager/`（class=bi-dlg）。三套只做映射+传 caps{frozen/group/width/required/retype/add}，别各写。
 - 暗色行 hover 定版 #2e3137。暗色失配两模式：① rgba(0,0,0,α) 当 hover≈无→换 --color-text-background；② 写死浅底+令牌字色→底色换令牌。
 - vxe: width 只认px；行hover刷在td；暗色靠 --vxe-ui-* 变量级覆盖非逐条:deep；筛选弹层在 .dt-page 内能继承 --bi-*。
 - VTable: widthMode:'adaptive'；headerStyle.lineHeight 须数值；click_cell 的 cellLocation='columnHeader'；行hover须 cellBgColor==inlineRowBgColor 同值。
 - Univer: 纯OSS六preset；无列头回调→用整列选中 A1='E:E' 等价；浮层真锚点 .univer-popup；暗色=反色，须恒喂亮色基调+toggleDarkMode(dark)；setBackground 写亮色值。
+- **Univer 右键菜单可逐项自定义**：`univerAPI.updateMenuConfig({ '<菜单项ID>': { hidden: true } })`，建表后调一次即生效（不用碰 injector），mainArea / colHeader / rowHeader 三类各管各的。ID 就是它绑的命令 ID，同语义两处不同 ID（列头插入列 `insert-multi-cols-before` vs 单元格子项 `insert-col-before`），写错不报错也不生效。
+- **Univer 列头能拖拽换位**（HeaderMoveRenderController 内置、无开关）：整列连样式验证一起搬，表头文字和数据都跟着走、画面看着完全对，但 `defs` 顺序不变 → 整页索引错位（实测拖一次「姓名」到「部门」右侧，状态栏错误 0→30）。要么拦 HEADER_MOVE_PERMISSION_CHECK，要么监听 `sheet.mutation.move-cols` 同步重排 defs。
 - Tabulator: import {TabulatorFull as Tabulator}；建表 setTimeout 延迟须 ready 守卫；selectableRange 与 selectableRows 互斥；Row.updateData 原地写；批量写只发 rowUpdated；frozen+selectRange 误报→cssClass+sticky。
 
 ## three.js(0.173) / echarts

@@ -1,7 +1,7 @@
 # BI 数据录入台 —— 实现细节（vxe-table / vtable-sheet / Univer）
 
 > 定位：三套「Excel 式数据录入台」各自怎么实现、差在哪、坑在哪。**选哪套见 `BI数据录入台-选型指南.md`**。
-> 范围：列类型只做**文本 / 数字 / 下拉 / 日期**；不做分页；不做协同。
+> 范围：列类型为**文本 / 数字 / 下拉 / 日期**（三套）+ **百分比**（仅 Univer，见 §4.3）；不做分页；不做协同。
 
 | 实现 | 入口 | 代码位置 |
 | --- | --- | --- |
@@ -51,9 +51,9 @@
 | 冻结列 | 任意列 `frozen` | `frozenColCount`（左侧连续 N 列），经 sheet 定义下发 | 仅首列（`xSplit: 1`） |
 | 多级表头 | `ColDef.group` 聚合父表头 | `columns` 嵌套透传（`IColumnDefine` 继承 `ColumnDefine`） | 无，表头即第 1 行 |
 | 列宽 | 按容器宽等比换算 + 拖拽 | 列配置显式宽（`allocWidths` 分配） | 基准 px 下发 + 拖拽 |
-| 列移序 | `moveCol` | `onMoveCol` | `moveColumn`（整表重写） |
+| 列移序 | `moveCol` | `onMoveCol` | `moveColumn`（整表重写；必须先读后换，见 §8）。另有原生「列头拖拽换位」，会绕过 `defs`。**当前工具栏已移出「列设置」，这条操作暂无 UI 入口** |
 | 合并单元格 | 框选合并 / 一键全取消 | 运行时 `mergeCells` / `unmergeCells`，且每次重建要用 `cellMerge` 配置态重放 | `FRange.merge` / `breakApart`，限数据区 |
-| 右键菜单 | 自研 `GridContextMenu` | 自研（已禁用 sheet 自带 `context-menu-plugin`，不再双弹） | 原生 |
+| 右键菜单 | 自研 `GridContextMenu` | 自研（已禁用 sheet 自带 `context-menu-plugin`，不再双弹） | 原生；可用 `updateMenuConfig` 逐项开关，见 §4.4 |
 | 多 sheet | 无 | sheet 层原生，本页 `showSheetTab: false` 不用 | 原生 |
 | 点表头打开列配置 | `header-cell-click` | `click_cell`（`cellLocation:'columnHeader'`，分组表头只认叶子行） | 点列标整列选中（A1 信号） |
 
@@ -215,6 +215,64 @@ const applyChrome = () => {
 
 实际交互：点中 → 列表在单元格下方展开（当前值打勾）→ 选中后 Univer 直接写值并收起；点别处同样收起。列表没有「清空」入口，清空走键盘 Delete。不在选项内的值可以直接键入，由行级校验标红（见 4.1 ①）。
 
+### 4.3 百分比列：存 `xxx%` 文本
+
+只在 Univer 开放的第六种列类型（vxe / vtable-sheet 是对象行 + 自研编辑器，Univer 得把值钉成文本格才保得住 `%`）。
+
+口径：`12` → `1200%`，`0.12` → `12%`，带 `%` 的原样保留；再次编辑基于 `1200%` 这个字符串。
+
+| 环节 | 做法 |
+| --- | --- |
+| 输入归一 | `normalizePercentInput()`（`utils/bi-entry.ts`）：带 `%` 原样返回，否则 ×100 补 `%`；非数值原样留给校验报错 |
+| 写入 | 必须写 `{ v, t: 4, s: { n: { pattern: '@' } } }`。不钉文本格，Univer 会把 `1200%` 认成百分比数值（`v=12` + numfmt），编辑框里退回 `12` |
+| 手工键入回扫 | 用户在画布直接敲的值不经过 `toCellValue`，所以 `revision` 里跑 `normalizePercentCells()` 补归一；**只在值真变化时写回**，否则 revision 自激 |
+| 读回 / 校验 | `fromCellValue` 用同一个归一函数（幂等，列结构重建不会二次 ×100）；`percentNumber()` 把 `12%` 转成 `12` 供 min/max 判定 |
+| 展示 | 右对齐，与数字列一致 |
+
+`pattern '@'` 落在 `style.numberFormat.pattern`，而 `ForceStringAlertRenderController` 判的是 `style.n.pattern` —— 字段名不一致，所以钉文本格式**绕不过**绿三角与黄色提示，只能关提示开关（见 §4.5）。
+
+### 4.4 右键菜单：逐项可关
+
+`FUniver` 门面直出，不用碰 injector：
+
+```ts
+univerAPI.updateMenuConfig({
+  'sheet.command.insert-multi-cols-before': { hidden: true },
+  'sheet.menu.copy-special': { hidden: true },
+});
+```
+
+- key = 菜单项 ID（等于它绑定的命令 ID），value 支持 `hidden` / `disabled` / `order` / `title`。建表之后调一次即生效，不用重建工作簿。
+- 三类位置各有一套菜单项：`contextMenu.mainArea`（单元格）/ `contextMenu.colHeader` / `contextMenu.rowHeader`，开关互不影响。
+- **同一个语义在不同位置是两个 ID**：列头的「在左侧插入列」是 `insert-multi-cols-before`，单元格「插入▸」里的插入列是 `insert-col-before`。写错不报错、菜单项也不动，所以加开关前要按位置逐条核对，不能靠猜。
+
+能力已实测（三类菜单隐藏后项确实消失），但**尚未落任何开关**：布局组里的列结构操作（插入列 / 删除列 / 插入单元格右移 / 删除单元格左移）会让 `defs` 与网格错位，与 §8「列头拖拽换位」同一个病，开关清单要和这条一起定。
+
+### 4.5 表头星号与文本提示
+
+**必填 `*` 上红色必须用富文本**，且 label 段要跟着显式加粗：
+
+```ts
+const doc = api.newRichText()
+  .span(d.label, { bold: true, fontSize: ENTRY_FONT_SIZE })
+  .span(' *', { bold: true, fontSize: ENTRY_FONT_SIZE, color: '#f53f3f' })
+  .getData();
+doc.documentStyle.renderConfig = { ...doc.documentStyle.renderConfig, isRenderStyle: 1 };
+ws.getRange(HEADER_ROW, i).setRichTextValueForCell(doc);
+```
+
+三条约束，缺一条就出问题：① 富文本格走文档模型渲染，`range.setFontWeight('bold')` 对它无效，label 段不显式 `bold` 会比别的列淡一档；② 画布默认 `isRenderStyle=FALSE`，只画纯文本、忽略 textRuns 颜色，星号不红；③ 不要手写 `IDocumentData`，空 `documentStyle` 会让自动行高计算拿到空 `pages` 抛错。表头单元格文字仍是纯文本镜像（`'姓名 *'`），读回与复制口径不变。
+
+**文本格式提示要同时关三个开关**（日期列、百分比列刻意存文本，必然命中提示条件）：
+
+```ts
+// 必须在 createWorkbook 之后写：插件注册会用默认值整体覆盖同名 key
+configService.setConfig(SHEETS_UI_PLUGIN_CONFIG_KEY, { disableForceStringAlert: true, disableForceStringMark: true }, { merge: true });
+configService.setConfig(SHEETS_NUMFMT_PLUGIN_CONFIG_KEY, { disableTextFormatAlert: true }, { merge: true });
+```
+
+对应三个症状：绿三角（左上角「以文本形式存储」标记）、黄感叹号（`sheets-numfmt-ui` 的 `disableTextFormatAlert` 提示按钮，挂在单元格左边界）、以及「以文本形式存储的数字」弹窗。
+
 ## 5. 还没做的
 
 | 方向 | 说明 |
@@ -332,3 +390,7 @@ const applyChrome = () => {
 - 文本型数字的左上角会出现 **6px 绿三角**（`#409f11`），是 `ForceStringRenderController` 的 `FORCE_STRING_MARK`，只表示「这格存的是文本」，不是校验错误，与自研红框互不影响。触发条件：单元格类型为 `STRING` / `FORCE_STRING`、值能当数字（含 `20%` / `1,234.56`）、且数字格式不是「文本」。要关掉走 `sheets-ui.config` 的 `disableForceStringMark: true`；更该做的是按语义写数字 / 日期，否则求和与排序都会失效。
 - Univer 的浮层/Tailwind 全用 `rem`，**根字号一变（本仓大屏模板 `:root{font-size:calc(100vh/10.8)}` 顶到 ~78px）所有间距尺寸放大 ~4.88 倍**，只压 `font-size` 会得到「字小了框还巨大」。进本页时把根字号恢复 16px，离开移除。
 - 内置浮层（右键菜单 / 下拉 / 筛选面板）由 React `createPortal` 挂到 `body`，跨出 scoped 与 CSS 变量作用域。**真锚点是 `.univer-popup`**（弹层是 body 下的 `<section class="univer-popup univer-fixed">`）；`#univer-popup-portal-*` 是空容器（0 子节点），按它写选择器全是死代码。
+- **列头拖拽会换位，且绕过 `defs`**：`HeaderMoveRenderController` 在 `sheets-ui` 内置注册、没有开关。选中整列后按住列头拖到目标位置即触发 `MoveColsCommand`，列连同样式 / 验证 / 筛选一起搬家，表头文字与数据都跟着走，**画面上完全正确**。但 `defs` 顺序没变，`readRecords(defs)` 从此全程错位 —— 实测把「姓名」拖到「部门」右侧一次，状态栏错误数从 0 跳到 30。要么拦（`HEADER_MOVE_PERMISSION_CHECK` 这个拦截点返回 `false`），要么监听 `sheet.mutation.move-cols` 后同步重排 `defs`。
+- **右键列头会顺带打开列配置抽屉**：表头点击的监听没判按键，`pointerdown` 进来就开抽屉，右键和拖拽结束都会触发一次。
+- **`moveColumn` 必须「先读后换」**：用旧 `defs` 读数据 → 交换 `defs` 顺序 → 整表写回。反过来（先换再读）会让每列的值按新列定义重新解析：表头换了、数据原地没动，还掉了类型（文本格的值进 number 列会变空）。同类操作里 `removeColumn` 就是先读后改，可对照。
+- **移序会把整表标成「改动」**：`rowSignature` 按 `defs` 顺序拼接，交换两列后每行的签名都变，状态栏「改动」从 0 跳到全行数（实测 10 行全亮），再换回来又归 0。它只影响这个计数与行级重算范围，不拦保存。

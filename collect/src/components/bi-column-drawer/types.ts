@@ -21,6 +21,8 @@ export interface ColumnCaps {
   group?: boolean;
   /** 支持手填列宽（px 直生效；按容器等比换算的引擎不要开） */
   width?: boolean;
+  /** 支持百分比列（目前仅 Univer 实现；其余引擎不显示该类型 chip） */
+  percent?: boolean;
 }
 
 /** 抽屉确认后交给各引擎回写的草稿（空值已裁掉） */

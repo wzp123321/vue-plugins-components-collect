@@ -53,6 +53,24 @@ export interface UDataValidationBuilder {
   build(): unknown;
 }
 
+/**
+ * 富文本 Builder（只用于表头必填星号着色）。
+ * 走官方 newRichText().text().span() 而不是手写 IDocumentData —— 官方会补齐 documentStyle，
+ * 手写空 documentStyle 会让 Univer 的自动行高计算拿到空 pages 而抛错。
+ */
+export interface URichTextBuilder {
+  text(text: string): URichTextBuilder;
+  span(text: string, style?: { bold?: boolean; color?: string; fontSize?: number }): URichTextBuilder;
+  /** 取官方构造好的文档数据（含完整 body / paragraph），再补 renderConfig 开关 */
+  getData(): {
+    documentStyle: {
+      renderConfig?: { isRenderStyle?: number };
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
+  };
+}
+
 /** 原始单元格数据（ICellData 的最小可用子集）：v 是显示值，custom 存业务附加数据 */
 export interface UCellData {
   v?: unknown;
@@ -89,6 +107,8 @@ export interface URange {
    */
   getDisplayValues(): string[][];
   setValues(values: unknown[][]): URange;
+  /** 把区间首格写成富文本（官方 Builder 构造，自动补齐文档样式） */
+  setRichTextValueForCell(value: unknown): URange;
   createFilter(): UFilter | null;
   getValue(): unknown;
   setValue(value: unknown): URange;
@@ -99,6 +119,12 @@ export interface URange {
   setBackground(color?: string | null): URange;
   setFontColor(color?: string | null): URange;
   setFontWeight(weight: string): URange;
+  /**
+   * 数字格式（numfmt Facade）。`'@'` 是文本格式，会**把样式注册进样式表**（cellData.s 变样式 ID），
+   * 与 setValues 里直接塞 `s: { n: { pattern: '@' } }` 有本质区别：后者原样入库，
+   * s 仍是裸对象，Univer 的 `getStyles().get(s)` 取不到 → `isTextFormat()` 判 false。
+   */
+  setNumberFormat(pattern: string): URange;
   setHorizontalAlignment(align: string): URange;
   setVerticalAlignment(align: string): URange;
   /**
@@ -162,6 +188,8 @@ export interface UWorkbook {
 /** Facade API 入口（FUniver 的最小可用子集） */
 export interface UApi {
   createWorkbook(data: unknown): UWorkbook;
+  /** 构造单元格富文本（表头必填星号着色用） */
+  newRichText(): URichTextBuilder;
   /** 执行命令（按 id 字符串）：本页只用来下发「清空选区」 */
   executeCommand(id: string, params?: object): Promise<boolean>;
   newDataValidation(): UDataValidationBuilder;

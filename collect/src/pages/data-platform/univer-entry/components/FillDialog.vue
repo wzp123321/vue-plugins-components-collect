@@ -64,6 +64,7 @@ const apply = () => {
         下拉列可选项：{{ (currentDef.options ?? []).join('、') || '未配置' }}
       </div>
       <div v-else-if="currentDef?.type === 'number'" class="fd-tip">数字列只接受数值，非法内容会被拦截</div>
+      <div v-else-if="currentDef?.type === 'percent'" class="fd-tip">百分比列：填 12 显示 1200%，填 12% 显示 12%</div>
       <div v-else-if="currentDef?.type === 'region'" class="fd-tip">院区列填院区名称，须与院区列表中的名称一致；留空表示清空该列</div>
     </div>
     <template #footer>

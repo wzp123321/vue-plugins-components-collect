@@ -28,8 +28,10 @@ import {
   isMetaField,
   isRealDate,
   normalizeDate,
+  normalizePercentInput,
   numOf,
   pad2,
+  percentNumber,
   renderDate,
   round2,
   rowIsEmpty,
@@ -55,8 +57,10 @@ export {
   isMetaField,
   isRealDate,
   normalizeDate,
+  normalizePercentInput,
   numOf,
   pad2,
+  percentNumber,
   renderDate,
   round2,
   rowIsEmpty,
@@ -93,7 +97,7 @@ export const toSheetRow = (dataIndex: number): number => dataIndex + HEADER_ROW 
 /** 网格行号 → 数据行下标（表头行返回 -1） */
 export const toDataIndex = (sheetRow: number): number => sheetRow - HEADER_ROW - 1;
 
-export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区' };
+export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区', percent: '百分比' };
 
 /** 网格最大行数（建表时一次性给足，避免边录边扩行触发重排） */
 export const SHEET_ROW_COUNT = 20000;
@@ -135,6 +139,7 @@ export const makeEmptyRecord = (defs: ColDef[]): EntryRecord => {
 export const DEFAULT_COLS: ColDef[] = [
   { field: 'name', label: '姓名', type: 'text', required: true, width: 120, visible: true, rules: { minLen: 2, maxLen: 12 } },
   { field: 'age', label: '年龄', type: 'number', required: true, width: 90, visible: true, rules: { min: 18, max: 65 } },
+  { field: 'completion', label: '完成率', type: 'percent', width: 100, visible: true },
   { field: 'department', label: '部门', type: 'select', options: DEPARTMENTS, required: true, width: 110, visible: true },
   {
     field: 'joinDate',
@@ -169,6 +174,7 @@ export const genSampleRecords = (n: number, defs: ColDef[] = DEFAULT_COLS): Entr
     const raw: EntryRecord = {
       name,
       age,
+      completion: `${(i * 7) % 101}%`,
       department,
       joinDate,
       leaveDate,
@@ -254,7 +260,17 @@ export const toCellValue = (d: ColDef, v: unknown): CellWriteValue => {
      * 单元格保持文本、没有日期格式，敲什么就显示什么，格式错能被校验抓住。
      */
     return { v: normalizeDate(String(v)) ?? String(v), t: 4, s: { n: { pattern: '@' } } };
-  }  if (d.type === 'region') {
+  }
+  if (d.type === 'percent') {
+    /*
+     * 百分比列存的就是「xxx%」文本：画布显示是它，再次进入编辑框也是它。
+     * 必须写成 t:4 文本格 + pattern '@'，否则 Univer 的 covertCellValue 会把 "1200%"
+     * 识别成百分比数值（v=12 + numfmt），编辑框里就变成 12 —— 与「基于 xxx% 编辑」冲突。
+     * normalizePercentInput 幂等：已带 % 的值原样返回，故列结构重建时读回再写入不会二次 ×100。
+     */
+    return { v: normalizePercentInput(v), t: 4, s: { n: { pattern: '@' } } };
+  }
+  if (d.type === 'region') {
     // 业务侧可能传 RegionValue 对象，也可能传名称（导入 / 批量填充按名称反查）
     const region = isRegionValue(v) ? v : findRegionByName(v);
     if (!region) return { v: '', custom: null };
@@ -281,6 +297,12 @@ export const fromCellValue = (d: ColDef, v: unknown, display?: string): unknown 
     if (isBlank(raw)) return null;
     const n = Number(raw);
     return Number.isNaN(n) ? raw : n;
+  }
+  if (d.type === 'percent') {
+    // 百分比列业务值就是「xxx%」字符串（与单元格展示、编辑框一致），幂等归一：
+    // 已带 % 原样返回；列结构重建读回再写入不会二次 ×100。
+    if (isBlank(raw)) return '';
+    return normalizePercentInput(raw);
   }
   if (d.type === 'region') {
     // 三种入参都要吃：网格原始 ICellData、业务侧 RegionValue、导入/批量填充的名称

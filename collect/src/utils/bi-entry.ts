@@ -14,8 +14,8 @@
  *   - 数字列的空值是 null，其余列是空串。
  */
 
-/** 列类型：决定单元格显示与编辑器。只做五类，三套对齐 */
-export type ColType = 'text' | 'number' | 'select' | 'date' | 'region';
+/** 列类型：决定单元格显示与编辑器。三套对齐（vxe 侧尚未实现 percent，仅 Univer 开放） */
+export type ColType = 'text' | 'number' | 'select' | 'date' | 'region' | 'percent';
 
 /** 单列校验规则（声明式）。空值一律跳过，必填由 required 单独判定 */
 export interface ColRule {
@@ -179,6 +179,29 @@ export const numOf = (v: unknown): number | null => {
 
 /** 空值判定：null / undefined / 空串都算「没填」 */
 export const isBlank = (v: unknown): boolean => v === null || v === undefined || v === '';
+
+/**
+ * 百分比列输入归一：单元格里存的就是展示文本 `xxx%`（所见即所得，再次编辑也是基于它）。
+ *   - 带 % → 去首尾空格原样保留；
+ *   - 不带 % 且是数值 → ×100 后拼 %（输入 12 → 1200%，输入 0.12 → 12%）；
+ *   - 不带 % 又不是数值 → 原样交出去，由校验报「需为百分比」。
+ */
+export const normalizePercentInput = (raw: unknown): string => {
+  if (isBlank(raw)) return '';
+  const s = String(raw).trim();
+  if (s.endsWith('%')) return s;
+  const n = Number(s);
+  return Number.isNaN(n) ? s : `${round2(n * 100)}%`;
+};
+
+/** 百分比列读回数值：'12%' → 12；格式不符返回 null（空值由 required 负责） */
+export const percentNumber = (raw: unknown): number | null => {
+  if (isBlank(raw)) return null;
+  const s = String(raw).trim();
+  if (!s.endsWith('%')) return null;
+  const n = Number(s.slice(0, -1));
+  return Number.isNaN(n) ? null : n;
+};
 
 /** 按列类型给空值：数字 → null，其余 → 空串 */
 export const emptyValueFor = (col: { type: ColType }): unknown => (col.type === 'number' ? null : '');
