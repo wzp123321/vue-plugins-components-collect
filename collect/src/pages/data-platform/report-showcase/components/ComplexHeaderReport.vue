@@ -14,17 +14,17 @@
           <th rowspan="3" class="is-total">季度合计 (kWh)</th>
         </tr>
         <tr>
-          <th v-for="month in MONTHS" :key="month" colspan="2" class="is-group">{{ month }}</th>
+          <th v-for="month in months" :key="month" colspan="2" class="is-group">{{ month }}</th>
         </tr>
         <tr>
-          <template v-for="month in MONTHS" :key="month">
+          <template v-for="month in months" :key="month">
             <th class="is-sub" :title="`${month} 售电量`">售电量 (kWh)</th>
             <th class="is-sub" :title="`${month} 同比`">同比</th>
           </template>
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in COMPLEX_ROWS" :key="row.park">
+        <tr v-for="row in rows" :key="row.park">
           <th class="is-stub">{{ row.park }}</th>
           <template v-for="cell in row.cells" :key="cell.month">
             <td>{{ fmtKwh(cell.kwh) }}</td>
@@ -51,18 +51,27 @@
 </template>
 
 <script lang="ts" setup>
-import { COMPLEX_ROWS, MONTHS, fmtKwh, fmtPct } from '../mock';
+import { computed } from 'vue';
+import { fmtKwh, fmtPct } from '../mock';
+import { useReportFilter } from '../report-filter';
 
 defineOptions({ name: 'ComplexHeaderReport' });
 
-const monthTotals = MONTHS.map((month, i) => {
-  const cells = COMPLEX_ROWS.map((row) => row.cells[i]);
-  const kwh = cells.reduce((acc, c) => acc + (c?.kwh ?? 0), 0);
-  const yoy = cells.length ? cells.reduce((acc, c) => acc + (c?.yoy ?? 0), 0) / cells.length : 0;
-  return { month, kwh, yoy };
-});
+const { complexRows: sourceRows, activeMonths } = useReportFilter();
 
-const grandTotal = monthTotals.reduce((acc, item) => acc + item.kwh, 0);
+const rows = computed(() => sourceRows.value);
+const months = computed(() => activeMonths.value);
+
+const monthTotals = computed(() =>
+  months.value.map((month, i) => {
+    const cells = rows.value.map((row) => row.cells[i]);
+    const kwh = cells.reduce((acc, c) => acc + (c?.kwh ?? 0), 0);
+    const yoy = cells.length ? cells.reduce((acc, c) => acc + (c?.yoy ?? 0), 0) / cells.length : 0;
+    return { month, kwh, yoy };
+  }),
+);
+
+const grandTotal = computed(() => monthTotals.value.reduce((acc, item) => acc + item.kwh, 0));
 </script>
 
 <style lang="less" scoped>

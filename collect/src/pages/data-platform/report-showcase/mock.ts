@@ -1,11 +1,11 @@
 /**
- * 报表展示 —— 演示数据
+ * 报表展示 —— 演示数据与聚合函数
  * ============================================================================
  * 口径与 data-platform/metric-catalog 保持一致的电力场景：
  *   园区 × 台区 × 用电类型 × 月份 → 售电量(kWh) 与同比。
  *
- * 数据用固定种子生成（不随刷新变化），并预先算好各报表要用的聚合结果，
- * 组件只做渲染，不在模板里跑计算逻辑。
+ * 数据用固定种子生成（不随刷新变化）。聚合逻辑全部收敛为接受 rows 的纯函数，
+ * 由 report-filter 的 computed 调用，保证工具条筛选 / 下钻能驱动所有单元。
  */
 
 export const MONTHS = ['2026-08', '2026-09', '2026-10'];
@@ -72,7 +72,6 @@ export const fmtWan = (value: number): string => `${(value / 10000).toFixed(1)} 
 
 export const fmtPct = (value: number): string => `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
 
-/** 按任取条件过滤原始行 */
 export const pickRows = (predicate: (row: ReportRow) => boolean): ReportRow[] => REPORT_ROWS.filter(predicate);
 
 // ───────────────────────── 交叉表 ─────────────────────────
@@ -84,21 +83,21 @@ export interface CrossTableData {
   max: number;
 }
 
-export const CROSS_TABLE: CrossTableData = (() => {
-  const rows = PARKS.map((park) => {
-    const values = MONTHS.map((month) => sumKwh(pickRows((r) => r.park === park && r.month === month)));
+export const buildCrossTable = (rows: ReportRow[], months: string[], parks: string[]): CrossTableData => {
+  const tableRows = parks.map((park) => {
+    const values = months.map((month) => sumKwh(rows.filter((r) => r.park === park && r.month === month)));
     return { park, values, total: values.reduce((a, b) => a + b, 0) };
   });
-  const columnTotals = MONTHS.map((month) => sumKwh(pickRows((r) => r.month === month)));
-  const flat = rows.flatMap((r) => r.values);
+  const columnTotals = months.map((month) => sumKwh(rows.filter((r) => r.month === month)));
+  const flat = tableRows.flatMap((r) => r.values);
   return {
-    columns: MONTHS,
-    rows,
+    columns: months,
+    rows: tableRows,
     columnTotals,
     total: columnTotals.reduce((a, b) => a + b, 0),
-    max: Math.max(...flat),
+    max: Math.max(1, ...flat),
   };
-})();
+};
 
 // ───────────────────────── 分组表 ─────────────────────────
 export interface GroupRow {
@@ -107,7 +106,7 @@ export interface GroupRow {
   kwh: number;
   /** 占全量比 */
   share: number;
-  /** 环比（末月对中月） */
+  /** 环比（末月对次末月） */
   mom: number;
 }
 
@@ -119,17 +118,19 @@ export interface GroupBlock {
   children: GroupRow[];
 }
 
-export const GROUP_TABLE: GroupBlock[] = (() => {
-  const grandTotal = sumKwh(REPORT_ROWS);
-  return PARKS.map((park) => {
-    const parkRows = pickRows((r) => r.park === park);
+export const buildGroupTable = (rows: ReportRow[], months: string[], parks: string[]): GroupBlock[] => {
+  const grandTotal = sumKwh(rows);
+  const lastMonth = months[months.length - 1];
+  const prevMonth = months[months.length - 2] ?? lastMonth;
+  return parks.map((park) => {
+    const parkRows = rows.filter((r) => r.park === park);
     const total = sumKwh(parkRows);
-    const last = sumKwh(parkRows.filter((r) => r.month === '2026-10'));
-    const prev = sumKwh(parkRows.filter((r) => r.month === '2026-09'));
+    const last = sumKwh(parkRows.filter((r) => r.month === lastMonth));
+    const prev = sumKwh(parkRows.filter((r) => r.month === prevMonth));
     const children = TRANSFORMERS.map((transformer) => {
       const kwh = sumKwh(parkRows.filter((r) => r.transformer === transformer));
-      const tLast = sumKwh(parkRows.filter((r) => r.transformer === transformer && r.month === '2026-10'));
-      const tPrev = sumKwh(parkRows.filter((r) => r.transformer === transformer && r.month === '2026-09'));
+      const tLast = sumKwh(parkRows.filter((r) => r.transformer === transformer && r.month === lastMonth));
+      const tPrev = sumKwh(parkRows.filter((r) => r.transformer === transformer && r.month === prevMonth));
       return {
         park,
         transformer,
@@ -146,7 +147,7 @@ export const GROUP_TABLE: GroupBlock[] = (() => {
       children,
     };
   });
-})();
+};
 
 // ───────────────────────── 明细表 ─────────────────────────
 export interface DetailRow {
@@ -158,14 +159,15 @@ export interface DetailRow {
   yoy: number;
 }
 
-export const DETAIL_ROWS: DetailRow[] = REPORT_ROWS.map((r) => ({
-  month: r.month,
-  park: r.park,
-  transformer: r.transformer,
-  energyType: r.energyType,
-  kwh: r.kwh,
-  yoy: r.yoy,
-}));
+export const buildDetailRows = (rows: ReportRow[]): DetailRow[] =>
+  rows.map((r) => ({
+    month: r.month,
+    park: r.park,
+    transformer: r.transformer,
+    energyType: r.energyType,
+    kwh: r.kwh,
+    yoy: r.yoy,
+  }));
 
 // ───────────────────────── 复杂表头 ─────────────────────────
 export interface ComplexCell {
@@ -176,20 +178,21 @@ export interface ComplexCell {
 
 export interface ComplexRow {
   park: string;
-  /** 与 MONTHS 对齐：每个月一个 电量 + 同比 */
+  /** 与 months 对齐：每个月一个 电量 + 同比 */
   cells: ComplexCell[];
   quarter: number;
 }
 
-export const COMPLEX_ROWS: ComplexRow[] = PARKS.map((park) => {
-  const cells = MONTHS.map((month) => {
-    const rows = pickRows((r) => r.park === park && r.month === month);
-    const kwh = sumKwh(rows);
-    const yoy = rows.length ? rows.reduce((acc, r) => acc + r.yoy, 0) / rows.length : 0;
-    return { month, kwh, yoy };
+export const buildComplexRows = (rows: ReportRow[], months: string[], parks: string[]): ComplexRow[] =>
+  parks.map((park) => {
+    const cells = months.map((month) => {
+      const cellRows = rows.filter((r) => r.park === park && r.month === month);
+      const kwh = sumKwh(cellRows);
+      const yoy = cellRows.length ? cellRows.reduce((acc, r) => acc + r.yoy, 0) / cellRows.length : 0;
+      return { month, kwh, yoy };
+    });
+    return { park, cells, quarter: cells.reduce((acc, c) => acc + c.kwh, 0) };
   });
-  return { park, cells, quarter: cells.reduce((acc, c) => acc + c.kwh, 0) };
-});
 
 // ───────────────────────── 指标卡 + 图文报表 ─────────────────────────
 export interface MonthSummary {
@@ -198,40 +201,70 @@ export interface MonthSummary {
   yoy: number;
 }
 
-export const MONTH_SUMMARY: MonthSummary[] = MONTHS.map((month) => {
-  const rows = pickRows((r) => r.month === month);
-  const kwh = sumKwh(rows);
-  const yoy = rows.length ? rows.reduce((acc, r) => acc + r.yoy, 0) / rows.length : 0;
-  return { month, kwh, yoy };
-});
+export interface ParkSummary {
+  park: string;
+  kwh: number;
+  yoy: number;
+}
 
-export const PARK_SUMMARY = PARKS.map((park) => {
-  const rows = pickRows((r) => r.park === park);
-  return {
-    park,
-    kwh: sumKwh(rows),
-    yoy: rows.length ? rows.reduce((acc, r) => acc + r.yoy, 0) / rows.length : 0,
-  };
-});
+export const buildMonthSummary = (rows: ReportRow[], months: string[]): MonthSummary[] =>
+  months.map((month) => {
+    const monthRows = rows.filter((r) => r.month === month);
+    const kwh = sumKwh(monthRows);
+    const yoy = monthRows.length ? monthRows.reduce((acc, r) => acc + r.yoy, 0) / monthRows.length : 0;
+    return { month, kwh, yoy };
+  });
 
-/** 末月对中月的环比 */
-export const MOM_TOTAL = (() => {
-  const last = MONTH_SUMMARY[2]?.kwh ?? 0;
-  const prev = MONTH_SUMMARY[1]?.kwh ?? 0;
+export const buildParkSummary = (rows: ReportRow[], parks: string[]): ParkSummary[] =>
+  parks.map((park) => {
+    const parkRows = rows.filter((r) => r.park === park);
+    return {
+      park,
+      kwh: sumKwh(parkRows),
+      yoy: parkRows.length ? parkRows.reduce((acc, r) => acc + r.yoy, 0) / parkRows.length : 0,
+    };
+  });
+
+/** 末月对次末月的环比 */
+export const buildMom = (summary: MonthSummary[]): number => {
+  const last = summary[summary.length - 1]?.kwh ?? 0;
+  const prev = summary[summary.length - 2]?.kwh ?? 0;
   return prev ? ((last - prev) / prev) * 100 : 0;
-})();
+};
 
-export const TOTAL_KWH = sumKwh(REPORT_ROWS);
-
-export const TOTAL_YOY = (() => {
-  const yoys = REPORT_ROWS.map((r) => r.yoy);
+export const buildTotalYoy = (rows: ReportRow[]): number => {
+  const yoys = rows.map((r) => r.yoy);
   return yoys.length ? yoys.reduce((a, b) => a + b, 0) / yoys.length : 0;
-})();
+};
+
+export const buildPeakPark = (summary: ParkSummary[]): ParkSummary =>
+  summary.length ? summary.reduce((acc, item) => (item.kwh > acc.kwh ? item : acc), summary[0]) : { park: '—', kwh: 0, yoy: 0 };
 
 /** 某园区下 台区 × 月份 的明细（图文报表联动用） */
-export const parkDetail = (park: string) =>
+export const parkDetail = (rows: ReportRow[], park: string, months: string[]) =>
   TRANSFORMERS.map((transformer) => ({
     transformer,
-    values: MONTHS.map((month) => sumKwh(pickRows((r) => r.park === park && r.transformer === transformer && r.month === month))),
-    total: sumKwh(pickRows((r) => r.park === park && r.transformer === transformer)),
+    values: months.map((month) =>
+      sumKwh(rows.filter((r) => r.park === park && r.transformer === transformer && r.month === month)),
+    ),
+    total: sumKwh(rows.filter((r) => r.park === park && r.transformer === transformer)),
   }));
+
+// ───────────────────────── 新增：结构漏斗 / 负荷仪表 ─────────────────────────
+export interface ShareSlice {
+  name: string;
+  value: number;
+}
+
+/** 用电类型结构（漏斗三段：动力 → 空调 → 照明，按电量降序） */
+export const buildEnergyShare = (rows: ReportRow[]): ShareSlice[] =>
+  ENERGY_TYPES.map((name) => ({ name, value: sumKwh(rows.filter((r) => r.energyType === name)) })).sort(
+    (a, b) => b.value - a.value,
+  );
+
+/** 负荷率：当前电量 / 设计容量，设计容量按园区数 × 月份数 × 单园区月基准 */
+const DESIGN_KWH_PER_PARK_MONTH = 240000;
+export const buildLoadRate = (rows: ReportRow[], parkCount: number, monthCount: number): number => {
+  const capacity = Math.max(1, parkCount * monthCount * DESIGN_KWH_PER_PARK_MONTH);
+  return Math.min(100, Math.round((sumKwh(rows) / capacity) * 1000) / 10);
+};

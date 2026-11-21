@@ -2,13 +2,14 @@
   图文报表（图表 ↔ 明细联动）
   ============================================================================
   柱线混合（柱 = 售电量，线 = 同比，双轴）+ 下方台区明细表。
-  点击柱子把下方明细切到该园区；再次点击取消选中回到默认园区。
+  点击柱子下钻到该园区，写入共享 drillPark，所有单元一起联动；
+  再次点击取消下钻回到全量。明细表跟随当前下钻园区。
 -->
 <template>
   <div class="chart-table">
     <div class="chart-table__head">
       <span class="chart-table__title">园区售电量与同比</span>
-      <span class="chart-table__hint">点击柱子联动下方明细</span>
+      <span class="chart-table__hint">点击柱子联动全部单元</span>
     </div>
 
     <div ref="el" class="chart-table__chart"></div>
@@ -22,7 +23,7 @@
         <thead>
           <tr>
             <th class="is-stub">台区</th>
-            <th v-for="month in MONTHS" :key="month">{{ month }}</th>
+            <th v-for="month in activeMonths" :key="month">{{ month }}</th>
             <th>合计</th>
           </tr>
         </thead>
@@ -39,23 +40,35 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref, watch } from 'vue';
+import { computed, watch } from 'vue';
 import type { EChartsOption } from '@/config/echarts/setup';
 import { chartToken } from '@/config/echarts/theme';
 import { useChartContainer, type ChartEventParams } from '@/hooks';
-import { MONTHS, PARKS, PARK_SUMMARY, fmtKwh, fmtWan, parkDetail } from '../mock';
+import { PARKS, fmtKwh, fmtWan, parkDetail } from '../mock';
+import { useReportFilter } from '../report-filter';
 
 defineOptions({ name: 'ChartTableReport' });
 
-/** null 表示未选中，默认看第一个园区 */
-const selectedIndex = ref<number | null>(null);
-const activePark = computed(() => (selectedIndex.value === null ? PARKS[0] : PARKS[selectedIndex.value]));
-const detailRows = computed(() => parkDetail(activePark.value));
+const { state, chartParks, activeMonths, filteredRows, toggleDrillPark } = useReportFilter();
+
+/** 未下钻时明细全量汇总展示，下钻后只展示该园区 */
+const activePark = computed(() => state.drillPark || '全部园区');
+const detailRows = computed(() =>
+  state.drillPark
+    ? parkDetail(filteredRows.value, state.drillPark, activeMonths.value)
+    : PARKS.map((park) => ({
+        transformer: park,
+        values: activeMonths.value.map(
+          (month) => filteredRows.value.filter((r) => r.park === park && r.month === month).reduce((a, r) => a + r.kwh, 0),
+        ),
+        total: filteredRows.value.filter((r) => r.park === park).reduce((a, r) => a + r.kwh, 0),
+      })),
+);
 
 const buildOption = (): EChartsOption => {
   const dim = chartToken('textDim');
   const border = chartToken('borderStrong');
-  const selected = selectedIndex.value;
+  const drill = state.drillPark;
 
   return {
     grid: { left: 4, right: 4, top: 34, bottom: 4, containLabel: true },
@@ -65,7 +78,7 @@ const buildOption = (): EChartsOption => {
       type: 'category',
       data: PARKS,
       axisTick: { show: false },
-      axisLabel: { color: dim },
+      axisLabel: { color: dim, formatter: (value: string) => (drill === value ? `{active|${value}}` : value), rich: { active: { color: chartToken('accent'), fontWeight: 'bold' } } },
       axisLine: { lineStyle: { color: border } },
     },
     yAxis: [
@@ -90,9 +103,9 @@ const buildOption = (): EChartsOption => {
         type: 'bar',
         barWidth: 26,
         itemStyle: { borderRadius: [4, 4, 0, 0], color: chartToken('accent') },
-        data: PARK_SUMMARY.map((item, index) => ({
+        data: chartParks.value.map((item) => ({
           value: Number((item.kwh / 10000).toFixed(1)),
-          itemStyle: { opacity: selected === null || selected === index ? 1 : 0.32 },
+          itemStyle: { opacity: !drill || drill === item.park ? 1 : 0.3 },
         })),
       },
       {
@@ -102,22 +115,21 @@ const buildOption = (): EChartsOption => {
         smooth: true,
         symbolSize: 6,
         lineStyle: { width: 2 },
-        data: PARK_SUMMARY.map((item) => Number(item.yoy.toFixed(1))),
+        data: chartParks.value.map((item) => Number(item.yoy.toFixed(1))),
       },
     ],
   };
 };
 
 const onChartClick = (params: ChartEventParams) => {
-  const index = params.dataIndex;
-  if (index === undefined) return;
-  selectedIndex.value = selectedIndex.value === index ? null : index;
+  const park = params.name;
+  if (park) toggleDrillPark(park);
 };
 
 const { el, chart } = useChartContainer(buildOption, { events: { click: onChartClick } });
 
-/** 外部（表格/卡片）改选中时同步刷新图表 */
-watch(selectedIndex, () => chart.value?.setOption(buildOption()));
+/** 下钻 / 筛选变化 → 重建柱图配置 */
+watch([() => state.drillPark, chartParks, activeMonths], () => chart.value?.setOption(buildOption(), true));
 
 const totalText = computed(() => fmtWan(detailRows.value.reduce((acc, row) => acc + row.total, 0)));
 </script>

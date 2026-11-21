@@ -2,14 +2,15 @@
   指标卡组（KPI + 同比环比 + 迷你走势）
   ============================================================================
   驾驶舱顶部的指标卡形态：主数值 + 变化率胶囊 + sparkline 走势线。
-  数据全部来自 mock.ts 的预聚合结果，不在模板里做计算。
+  数据来自共享筛选状态，随工具条筛选 / 下钻实时刷新。
 -->
 <template>
   <div class="kpi-report">
     <article v-for="card in cards" :key="card.label" class="kpi-card">
+      <span class="kpi-card__bar" :style="{ background: card.color }"></span>
       <header class="kpi-card__head">
         <span class="kpi-card__label">{{ card.label }}</span>
-        <span v-if="card.delta !== undefined" :class="['kpi-card__delta', card.delta > 0 ? 'is-up' : 'is-down']">
+        <span v-if="card.delta !== undefined" :class="['kpi-card__delta', deltaClass(card.delta)]">
           {{ card.delta > 0 ? '↑' : '↓' }} {{ Math.abs(card.delta).toFixed(1) }}%
         </span>
       </header>
@@ -27,13 +28,14 @@
 </template>
 
 <script lang="ts" setup>
+import { computed } from 'vue';
 import SparkLine from './SparkLine.vue';
-import { MOM_TOTAL, MONTH_SUMMARY, PARK_SUMMARY, TOTAL_KWH, TOTAL_YOY, fmtWan } from '../mock';
+import { fmtWan } from '../mock';
+import { useReportFilter } from '../report-filter';
 
 defineOptions({ name: 'KpiCardReport' });
 
-const monthSpark = MONTH_SUMMARY.map((item) => item.kwh);
-const peakPark = PARK_SUMMARY.reduce((acc, item) => (item.kwh > acc.kwh ? item : acc), PARK_SUMMARY[0]);
+const { monthSummary, parkSummary, totalKwh, totalYoy, mom, peakPark, loadRate } = useReportFilter();
 
 interface KpiCard {
   label: string;
@@ -45,43 +47,54 @@ interface KpiCard {
   color: string;
 }
 
-const cards: KpiCard[] = [
-  {
-    label: '季度售电量',
-    value: fmtWan(TOTAL_KWH).replace(' 万', ''),
-    unit: '万 kWh',
-    delta: TOTAL_YOY,
-    note: '2026 Q3 · 同比口径',
-    spark: monthSpark,
-    color: 'var(--ai-accent)',
-  },
-  {
-    label: '末月售电量',
-    value: fmtWan(MONTH_SUMMARY[2].kwh).replace(' 万', ''),
-    unit: '万 kWh',
-    delta: MOM_TOTAL,
-    note: '2026-10 · 环比上月',
-    spark: monthSpark,
-    color: 'var(--ai-accent-2)',
-  },
-  {
-    label: '峰值园区',
-    value: peakPark.park,
-    unit: fmtWan(peakPark.kwh),
-    delta: peakPark.yoy,
-    note: '四园区中用电量最高',
-    spark: PARK_SUMMARY.map((item) => item.kwh),
-    color: '#f5a623',
-  },
-  {
-    label: '数据覆盖',
-    value: '12',
-    unit: '个台区',
-    note: '4 园区 × 3 台区 · 3 类用电',
-    spark: PARK_SUMMARY.map((item) => item.kwh),
-    color: '#38d39f',
-  },
-];
+/** 涨红跌绿（国内习惯） */
+const deltaClass = (value: number) => {
+  if (value > 0) return 'is-up';
+  if (value < 0) return 'is-down';
+  return '';
+};
+
+const cards = computed<KpiCard[]>(() => {
+  const monthSpark = monthSummary.value.map((item) => item.kwh);
+  const parkSpark = parkSummary.value.map((item) => item.kwh);
+  return [
+    {
+      label: '售电量',
+      value: fmtWan(totalKwh.value).replace(' 万', ''),
+      unit: '万 kWh',
+      delta: totalYoy.value,
+      note: `当前筛选 · ${monthSummary.value.length} 个月`,
+      spark: monthSpark,
+      color: 'var(--ai-accent)',
+    },
+    {
+      label: '末月环比',
+      value: mom.value.toFixed(1),
+      unit: '%',
+      delta: mom.value,
+      note: '末月对次末月',
+      spark: monthSpark,
+      color: 'var(--ai-accent-2)',
+    },
+    {
+      label: '峰值园区',
+      value: peakPark.value.park,
+      unit: fmtWan(peakPark.value.kwh),
+      delta: peakPark.value.yoy,
+      note: '当前范围内最高',
+      spark: parkSpark,
+      color: '#f5a623',
+    },
+    {
+      label: '负荷率',
+      value: loadRate.value.toFixed(1),
+      unit: '%',
+      note: '电量 / 设计容量',
+      spark: parkSpark,
+      color: '#38d39f',
+    },
+  ];
+});
 </script>
 
 <style lang="less" scoped>
@@ -96,13 +109,24 @@ const cards: KpiCard[] = [
 }
 
 .kpi-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 14px 16px 12px;
+  overflow: hidden;
   border: 1px solid var(--ai-hairline);
   border-radius: var(--ai-radius-md);
   background: var(--ai-surface);
+
+  &__bar {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    height: 2px;
+    opacity: 0.8;
+  }
 
   &__head {
     display: flex;

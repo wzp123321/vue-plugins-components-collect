@@ -43,21 +43,30 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref } from 'vue';
-import { DETAIL_ROWS, fmtKwh, fmtPct, type DetailRow } from '../mock';
+import { computed, ref, watch } from 'vue';
+import { fmtKwh, fmtPct, type DetailRow } from '../mock';
+import { useReportFilter } from '../report-filter';
 
 defineOptions({ name: 'DetailTableReport' });
+
+const { detailRows: sourceRows } = useReportFilter();
 
 const PAGE_SIZE = 8;
 const currentPage = ref(1);
 const sortProp = ref<'' | 'kwh' | 'yoy'>('');
 const sortOrder = ref<'' | 'ascending' | 'descending'>('');
 
+/** 筛选 / 下钻变化后回到第一页 */
+watch(sourceRows, () => {
+  currentPage.value = 1;
+});
+
 const sortedRows = computed<DetailRow[]>(() => {
-  if (!sortProp.value || !sortOrder.value) return DETAIL_ROWS;
+  const rows = sourceRows.value;
+  if (!sortProp.value || !sortOrder.value) return rows;
   const factor = sortOrder.value === 'ascending' ? 1 : -1;
   const key = sortProp.value;
-  return [...DETAIL_ROWS].sort((a, b) => (a[key] - b[key]) * factor);
+  return [...rows].sort((a, b) => (a[key] - b[key]) * factor);
 });
 
 const pageRows = computed(() => {

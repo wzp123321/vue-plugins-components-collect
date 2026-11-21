@@ -37,7 +37,8 @@ const buildOption = (): EChartsOption => {
     },
     xAxis: {
       type: 'value',
-      max: 32,
+      max: 30,
+      splitNumber: 3,
       axisLabel: { color: dim, formatter: '{value}%' },
       splitLine: { lineStyle: { color: chartToken('border'), type: 'dashed' } },
     },

@@ -72,15 +72,32 @@ watch(visible, async (ready) => {
 <style lang="less" scoped>
 .lazy-section {
   position: relative;
-  padding: 16px 18px 18px;
+  padding: var(--rs-pad, 16px) calc(var(--rs-pad, 16px) + 2px);
   margin-bottom: 18px;
-  border: 1px solid var(--ai-border);
-  border-radius: var(--ai-radius-md);
+  border: 1px solid var(--ai-hairline);
+  border-radius: var(--rs-radius, var(--ai-radius-md));
   background: var(--ai-surface-raised);
-  transition: border-color 0.25s ease;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+
+  &::before {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 3px;
+    height: 100%;
+    content: '';
+    background: linear-gradient(180deg, var(--ai-accent), transparent 70%);
+    opacity: 0;
+    transition: opacity 0.25s ease;
+  }
 
   &:hover {
     border-color: var(--ai-border-strong);
+    box-shadow: 0 8px 28px rgb(0 0 0 / 10%);
+  }
+
+  &:hover::before {
+    opacity: 0.8;
   }
 
   &__head {
