@@ -19,8 +19,13 @@
 //   - 脏标记没有行对象可挂，改用"命令执行 → 去抖 → 与基线快照逐格比对"，见页面层 recomputeDirty。
 // ============================================================================
 import { ref, shallowRef } from 'vue';
-import { DataValidationRenderMode, createUniver, IConfigService, LocaleType, mergeLocales, defaultTheme } from '@univerjs/presets';
-import { SHEETS_NUMFMT_PLUGIN_CONFIG_KEY, SHEETS_UI_PLUGIN_CONFIG_KEY, UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
+import { DataValidationRenderMode, createUniver, ICommandService, IConfigService, LocaleType, mergeLocales, defaultTheme } from '@univerjs/presets';
+import {
+  IMenuManagerService,
+  SHEETS_NUMFMT_PLUGIN_CONFIG_KEY,
+  SHEETS_UI_PLUGIN_CONFIG_KEY,
+  UniverSheetsCorePreset,
+} from '@univerjs/preset-sheets-core';
 import UniverCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN';
 import { UniverSheetsSortPreset } from '@univerjs/preset-sheets-sort';
 import UniverSortZhCN from '@univerjs/preset-sheets-sort/locales/zh-CN';
@@ -34,6 +39,7 @@ import { UniverSheetsConditionalFormattingPreset } from '@univerjs/preset-sheets
 import UniverConditionalFormattingZhCN from '@univerjs/preset-sheets-conditional-formatting/locales/zh-CN';
 import '@univerjs/preset-sheets-core/lib/index.css';
 import {
+  DEFAULT_DATA_ROWS,
   ENTRY_FONT_SIZE,
   ENTRY_ROW_HEIGHT,
   HEADER_BG_LIGHT,
@@ -43,12 +49,16 @@ import {
   SHEET_COLUMN_COUNT,
   SHEET_ROW_COUNT,
   fromCellValue,
+  isOptionType,
+  isPickerType,
   normalizePercentInput,
+  recordValueOf,
+  setRecordValue,
   toCellValue,
   type ColDef,
   type EntryRecord,
 } from './schema';
-import { findRegionByName, isRegionValue, type RegionValue } from './region-data';
+import { findPickerLeafByName, isPickerValue, pickerNameOf, pickerPlain, type PickerType, type PickerValue } from './project-data';
 import type { UApi, UIRange, USheet, UWorkbook } from './univer-types';
 
 /**
@@ -71,6 +81,16 @@ const BRAND_PRIMARY_LIGHT = {
   50: '#eef2ff', 100: '#e2e9ff', 200: '#c9d6ff', 300: '#a9bcff', 400: '#7d97ff',
   500: '#2b5cf6', 600: '#1f4ee0', 700: '#1a40bd', 800: '#153399', 900: '#102678',
 };
+
+/**
+ * 网格线颜色。Univer 默认线色是 gray.200 与 gray.900 按 7% 混合（≈#E8E8E8），
+ * 在白底上几乎看不见；这里显式给一档能看清的浅灰 / 深灰。
+ * 它不走主题反色（直接作为 strokeStyle），所以明暗必须各写一套。
+ */
+const GRIDLINE_LIGHT = '#dcdfe6';
+const GRIDLINE_DARK = '#3a3f47';
+/** 网格线颜色 mutation（Facade 没有 setGridlinesColor 方法，只能走内部 mutation；直接改 config 才会重绘） */
+const GRIDLINES_COLOR_MUTATION_ID = 'sheet.mutation.set-gridlines-color';
 
 const buildUniverTheme = () => {
   // 查找高亮：与 vxe 的 .cell-found（橙底）同源；color 用主题键路径，alpha 仿官方 0.28/0.14 两档
@@ -105,6 +125,239 @@ const COMMAND_DEBOUNCE_MS = 260;
 const CLICK_SLOP_PX = 4;
 
 /**
+ * 右键菜单瘦身：三处位置（行头 / 内容区 / 表头）统一裁剪。
+ *
+ * ⚠️ Univer 1.3 的菜单配置按「菜单项 id」**全局**生效：同 id 出现在多个位置会一起隐藏，
+ *    没有按位置（行头 / 内容区 / 表头）过滤的公开配置。
+ *    好在本轮三处要保留的项互不冲突，被砍的共享项（选择性复制 / 选择性粘贴 / 清除 /
+ *    保护行列 / 转换为数字）在三处也都不需要，所以一份全局配置即可。
+ *
+ * 三处保留：
+ *   · 行头：复制 / 剪切 / 粘贴 / 在上方插入 xx 行 / 在下方插入 xx 行 / 删除选中行
+ *   · 内容区：复制 / 剪切 / 粘贴 / 插入 → 在上方插入行 / 删除 → 删除选中行、删除选中列
+ *   · 表头：复制 / 剪切 / 粘贴 / 在左侧、右侧插入 xx 列 / 删除选中列
+ *
+ * ⚠️ 与实际需求的差异来自 Univer 1.3 菜单本身没有对应项（不是漏配）：
+ *   1. 内容区没有「在下方插入行」（只有插入子菜单里的「在上方插入行」）；
+ *   2. 表头只有列操作，没有行操作（「在下方插入行」「删除选中行」在表头不存在）。
+ */
+const HIDDEN_CONTEXT_MENU_CONFIG: Record<string, { hidden: boolean }> = {
+  // 三处都不需要
+  'sheet.menu.copy-special': { hidden: true }, // 选择性复制
+  'sheet.menu.paste-special': { hidden: true }, // 选择性粘贴
+  'sheet.menu.clear-selection': { hidden: true }, // 清除
+  'sheet.contextMenu.text-to-number': { hidden: true }, // 转换为数字
+  'sheet.contextMenu.permission': { hidden: true }, // 保护行列
+
+  // 行头独有：隐藏行 / 显示隐藏行 / 适合数据 / 冻结 / 行高
+  'sheet.command.hide-row-confirm': { hidden: true },
+  'sheet.command.set-selected-rows-visible': { hidden: true },
+  'sheet.command.set-row-is-auto-height': { hidden: true },
+  'sheet.row-header-menu.sheet-frozen': { hidden: true },
+  'sheet.command.set-row-height': { hidden: true },
+
+  // 内容区独有：插入列 / 单元格右移下移 / 删除后左移上移 / 冻结 / 排序（sort preset 注入）
+  'sheet.command.insert-col-before': { hidden: true },
+  'sheet.command.insert-range-move-right-confirm': { hidden: true },
+  'sheet.command.insert-range-move-down-confirm': { hidden: true },
+  'sheet.command.delete-range-move-left-confirm': { hidden: true },
+  'sheet.command.delete-range-move-up-confirm': { hidden: true },
+  'sheet.menu.sheet-frozen': { hidden: true },
+  'sheet.menu.sheets-sort-ctx': { hidden: true },
+
+  // 表头独有：隐藏列 / 显示隐藏列 / 列宽 / 自动列宽 / 冻结
+  'sheet.command.hide-col-confirm': { hidden: true },
+  'sheet.command.set-selected-cols-visible': { hidden: true },
+  'sheet.command.set-worksheet-col-width': { hidden: true },
+  'sheet.command.set-col-auto-width': { hidden: true },
+  'sheet.column-header-menu.sheet-frozen': { hidden: true },
+};
+
+/** 插入行命令 id（@univerjs/sheets 内部常量，未从包入口导出） */
+const INSERT_ROW_COMMAND_ID = 'sheet.command.insert-row';
+/** 删除行命令 id（同上） */
+const REMOVE_ROW_COMMAND_ID = 'sheet.command.remove-row';
+/** 表头「在左侧插入列」命令 id（同上） */
+const INSERT_MULTI_COLS_LEFT_COMMAND_ID = 'sheet.command.insert-multi-cols-before';
+/** 表头「在右侧插入列」命令 id（同上） */
+const INSERT_MULTI_COLS_RIGHT_COMMAND_ID = 'sheet.command.insert-multi-cols-right';
+/** Direction.UP 的枚举值（core 未在公开类型里导出 Direction） */
+const INSERT_DIRECTION_UP = 0;
+/**
+ * 两个插入列菜单项去掉数量输入框后的固定文案。
+ * 本页一次只插 1 列，数量对用户没有意义，菜单上只需说明插在左侧还是右侧。
+ * （官方 locale 只有「在左侧插入列」，没有右侧对应 key，这里直接写中文，经 LocaleService.t
+ *   解析不到 key 会原样返回。）
+ */
+const SINGLE_COLUMN_MENU_TITLES: Record<string, string> = {
+  [INSERT_MULTI_COLS_LEFT_COMMAND_ID]: '在左侧插入列',
+  [INSERT_MULTI_COLS_RIGHT_COMMAND_ID]: '在右侧插入列',
+};
+
+/** 表头「删除选中列」命令 id（同上） */
+const REMOVE_COL_CONFIRM_COMMAND_ID = 'sheet.command.remove-col-confirm';
+
+/** ContextMenuPosition / ContextMenuGroup 的枚举值（@univerjs/ui 内部常量，未从包入口导出） */
+const CTX_MENU_ROOT = 'contextMenu';
+const CTX_MAIN_AREA = 'contextMenu.mainArea';
+const CTX_COL_HEADER = 'contextMenu.colHeader';
+const CTX_ROW_HEADER = 'contextMenu.rowHeader';
+const CTX_QUICK_GROUP = 'contextMenu.quick';
+const CTX_LAYOUT_GROUP = 'contextMenu.layout';
+
+/** 复用行头那套原生菜单项 id：插入行带 xx 数量输入框，删除行自带「删整行」语义 */
+const INSERT_ROWS_ABOVE_MENU_ID = 'sheet.command.insert-multi-rows-above';
+const INSERT_ROWS_AFTER_MENU_ID = 'sheet.command.insert-multi-rows-after';
+const REMOVE_ROW_CONFIRM_MENU_ID = 'sheet.command.remove-row-confirm';
+
+/** CommandService 中本文件用到的部分，避免依赖 @univerjs/core 的完整类型 */
+interface CommandServiceLike {
+  hasCommand: (id: string) => boolean;
+  unregisterCommand: (id: string) => void;
+  registerCommand: (command: unknown) => unknown;
+}
+
+/** 行操作命令的参数（只关心方向与起始行） */
+interface RowCommandParams {
+  direction?: number;
+  range?: { startRow?: number };
+}
+
+/**
+ * 给已注册命令包一层前置守卫。
+ * Univer 1.3 没有公开的命令拦截 API，只能先取原实现、注销、再注册一个带守卫的包装：
+ * shouldBlock 返回 true 时直接返回 false，命令不执行；其余情况原样透传给原实现。
+ *
+ * ⚠️ CommandService 没有公开读取已注册命令的入口，这里用 Reflect 取内部 `_commandRegistry`。
+ *    版本固定在 Univer 1.3，升级时若内部字段改名需要同步调整。
+ */
+const guardCommand = (
+  commandService: CommandServiceLike | undefined,
+  commandId: string,
+  shouldBlock: (params: RowCommandParams) => boolean,
+) => {
+  if (!commandService?.hasCommand(commandId)) return;
+  const registry = Reflect.get(commandService, '_commandRegistry') as
+    | { getCommand: (id: string) => [Record<string, unknown>] | null }
+    | undefined;
+  const originalCommand = registry?.getCommand(commandId)?.[0];
+  const originalHandler = originalCommand && Reflect.get(originalCommand, 'handler');
+  if (!originalCommand || typeof originalHandler !== 'function') return;
+  const handler = originalHandler as (accessor: unknown, params: unknown) => unknown;
+  commandService.unregisterCommand(commandId);
+  commandService.registerCommand({
+    ...originalCommand,
+    handler: async (accessor: unknown, params: RowCommandParams) => {
+      if (shouldBlock(params ?? {})) return false;
+      return handler(accessor, params);
+    },
+  });
+};
+
+/** MenuManagerService 中本文件用到的部分 */
+interface MenuManagerLike {
+  menuChanged$?: { subscribe: (fn: () => void) => { unsubscribe: () => void } };
+}
+
+/** 菜单项工厂：入参是 injector accessor，返回菜单项描述 */
+type MenuItemFactoryLike = (accessor: unknown) => Record<string, unknown>;
+
+/** 已经包过的工厂（menuChanged$ 会多次触发，靠它避免重复包装） */
+const patchedMenuFactories = new WeakSet<object>();
+
+/**
+ * 表头右键「在左侧 / 右侧插入 xx 列」：把数量输入框改成固定文案（固定 1 列，禁止修改）。
+ *
+ * ⚠️ 为什么不能走菜单 config：Univer 1.3 的菜单 config 只支持覆盖 type/icon/title/tooltip
+ *    与 hidden/disabled/activated，改不了 label —— 而数量输入框（MenuItemInput）就挂在 label 上。
+ *    只能替换菜单项自己的 menuItemFactory：返回项去掉 label 后渲染层只画 title 一行纯文本，
+ *    不再渲染输入框；value$ / disabled$ / hidden$ 原样保留，可点击性与显隐判断不变。
+ *    真正插入仍由 guardCommand 拦下来走「打开列设置抽屉」的业务链路（一次 1 列）。
+ *
+ * ⚠️ `_menu` 是 MenuManagerService 的内部结构（与 guardCommand 取 _commandRegistry 同一处理思路），
+ *    版本固定在 Univer 1.3，升级时若字段改名需要同步调整。
+ */
+const patchInsertColumnMenu = (menuManager: MenuManagerLike) => {
+  const walk = (record: unknown) => {
+    if (!record || typeof record !== 'object') return;
+    Object.entries(record as Record<string, unknown>).forEach(([key, value]) => {
+      if (!value || typeof value !== 'object') return;
+      const node = value as Record<string, unknown>;
+      const title = SINGLE_COLUMN_MENU_TITLES[key];
+      const factory = node.menuItemFactory;
+      if (title && typeof factory === 'function' && !patchedMenuFactories.has(factory)) {
+        const original = factory as MenuItemFactoryLike;
+        const patched: MenuItemFactoryLike = (accessor) => {
+          const item = { ...original(accessor) };
+          delete item.label;
+          item.title = title;
+          return item;
+        };
+        patchedMenuFactories.add(patched);
+        node.menuItemFactory = patched;
+      }
+      walk(value);
+    });
+  };
+  walk(Reflect.get(menuManager as object, '_menu'));
+};
+
+/** 菜单树节点：MenuManagerService._menu 的原始结构（只做结构裁剪，不解释内部语义） */
+type MenuTreeNode = Record<string, unknown>;
+
+/**
+ * 单元格 / 表头右键菜单按业务清单裁剪（其余分组整组移除）：
+ *   单元格：复制 / 剪切 / 粘贴 + 在上方插入 xx 行 + 在下方插入 xx 行 + 删除选中行
+ *   表头：  复制 / 剪切 / 粘贴 + 在左侧插入列 + 在右侧插入列 + 删除选中列
+ *
+ * ⚠️ 菜单 config 只能按菜单项 id 全局显隐，区分不了「单元格」与「表头」，所以只能改 _menu 原始节点：
+ *    - 单元格区原本没有「在下方插入行」，从行头那套节点复制过来（自带 xx 数量输入框，保留可编辑）；
+ *    - 复制过来的节点与行头共用同一个 menuItemFactory，命令仍是原生插行 / 删行，表头守卫照常生效。
+ *
+ * 幂等：menuChanged$ 每次触发都会重跑，预设事后塞进来的分组（排序等）会被再次清掉。
+ */
+const rebuildContextMenus = (menuManager: MenuManagerLike) => {
+  const root = Reflect.get(menuManager as object, '_menu') as MenuTreeNode | undefined;
+  const positions = root?.[CTX_MENU_ROOT] as MenuTreeNode | undefined;
+  if (!positions) return;
+  const mainArea = positions[CTX_MAIN_AREA] as MenuTreeNode | undefined;
+  const colHeader = positions[CTX_COL_HEADER] as MenuTreeNode | undefined;
+  const rowHeader = positions[CTX_ROW_HEADER] as MenuTreeNode | undefined;
+  if (!mainArea || !colHeader || !rowHeader) return;
+  const mainLayout = mainArea[CTX_LAYOUT_GROUP] as MenuTreeNode | undefined;
+  const colLayout = colHeader[CTX_LAYOUT_GROUP] as MenuTreeNode | undefined;
+  const rowLayout = rowHeader[CTX_LAYOUT_GROUP] as MenuTreeNode | undefined;
+  if (!mainLayout || !colLayout || !rowLayout) return;
+
+  const keepOnly = (node: MenuTreeNode, keys: string[]) => {
+    Object.keys(node).forEach((key) => {
+      if (!keys.includes(key)) delete node[key];
+    });
+  };
+  // 除 Quick（复制/剪切/粘贴）与 Layout 外，其余分组（格式 / 冻结 / 权限 / 排序…）整组移除
+  const keepQuickAndLayout = (position: MenuTreeNode) => {
+    Object.keys(position).forEach((key) => {
+      if (key !== 'order' && key !== CTX_QUICK_GROUP && key !== CTX_LAYOUT_GROUP) delete position[key];
+    });
+  };
+  const borrow = (target: MenuTreeNode, source: MenuTreeNode, id: string, order: number) => {
+    const node = source[id] as MenuTreeNode | undefined;
+    if (node) target[id] = { ...node, order };
+  };
+
+  // 单元格：复制/剪切/粘贴 + 插入行（上/下，带 xx 数量输入）+ 删除选中行
+  keepQuickAndLayout(mainArea);
+  keepOnly(mainLayout, ['order']);
+  borrow(mainLayout, rowLayout, INSERT_ROWS_ABOVE_MENU_ID, 0);
+  borrow(mainLayout, rowLayout, INSERT_ROWS_AFTER_MENU_ID, 1);
+  borrow(mainLayout, rowLayout, REMOVE_ROW_CONFIRM_MENU_ID, 2);
+
+  // 表头：复制/剪切/粘贴 + 在左侧/右侧插入列 + 删除选中列
+  keepQuickAndLayout(colHeader);
+  keepOnly(colLayout, ['order', INSERT_MULTI_COLS_LEFT_COMMAND_ID, INSERT_MULTI_COLS_RIGHT_COMMAND_ID, REMOVE_COL_CONFIRM_COMMAND_ID]);
+};
+
+/**
  * 创建并托管 Univer 实例。
  * 返回的读写方法全部是命令式的（内部读 Facade API），调用方不必关心实例细节。
  */
@@ -130,6 +383,21 @@ export const useEntrySheet = () => {
    * 再读当前选区左上角那一格。不依赖 Univer 内部事件时序，也天然排除拖选 / 拖填充柄。
    */
   let cellPickCb: ((params: { row: number; column: number }) => void) | null = null;
+  /**
+   * "表头右键要插入列"的订阅者（页面用它打开新增列抽屉，并在指定下标插入业务列）。
+   *
+   * ⚠️ 不能直接放行 Univer 原生的插入列命令：原生插列只改网格列，`defs` 不变，
+   *    表头 / 列宽 / 数据验证 / 导出与网格列随即全部错位。这里拦下命令，改由页面走
+   *    「新增列 → 在 defs 指定下标插入」这条业务链路（见 useEntryOps.insertColumnAt）。
+   */
+  let columnInsertCb: ((params: { index: number }) => void) | null = null;
+  /**
+   * "表头右键要删除列"的订阅者（页面用它走业务链路删列，同步 defs）。
+   *
+   * ⚠️ 同插入列：原生删列只删网格列，`defs` 不变，表头 / 列宽 / 验证 / 导出会集体错位，
+   *    所以拦下命令交给页面（useEntryOps.removeColumn）。
+   */
+  let columnDeleteCb: ((params: { start: number; count: number }) => void) | null = null;
 
   const ready = ref(false);
   const sheet = shallowRef<USheet | null>(null);
@@ -156,6 +424,8 @@ export const useEntrySheet = () => {
   };
 
   let commandTimer: number | null = null;
+  /** 菜单变更订阅：插入列菜单项需要在每次菜单合并后重新打补丁（见 patchInsertColumnMenu） */
+  let menuPatchSub: { unsubscribe: () => void } | null = null;
   const bumpRevision = () => {
     if (commandTimer) window.clearTimeout(commandTimer);
     commandTimer = window.setTimeout(() => {
@@ -164,7 +434,13 @@ export const useEntrySheet = () => {
     }, COMMAND_DEBOUNCE_MS);
   };
 
-  /** 默认工作簿快照：单 sheet，行/列数一次给足（避免边录边扩行触发整表重排） */  const buildWorkbookData = () => ({
+  /**
+   * 默认工作簿快照：单 sheet，列数一次给足，行数给「表头 + 默认 100 个数据行」。
+   * 行数只是网格上限（rowCount），真正的空行由页面 seedData 写入 100 条空记录占位；
+   * 「新增行」= 再追加一条空记录，与"点新增行才多一行"的口径一致。
+   * 列配置里的默认值不写入单元格：填报页的行一律是空数据（makeEmptyRecord 用 emptyValueFor）。
+   */
+  const buildWorkbookData = () => ({
     id: 'univer-bi-entry',
     name: 'BI 数据录入',
     sheetOrder: ['sheet-bi-entry'],
@@ -172,7 +448,9 @@ export const useEntrySheet = () => {
       'sheet-bi-entry': {
         id: 'sheet-bi-entry',
         name: '录入数据',
-        rowCount: SHEET_ROW_COUNT,
+        // 新填报表单默认给足 100 个数据行（表头占第 0 行）；
+        // 空行只占位不校验，录入时可直接往下填，不必先点「新增行」。
+        rowCount: HEADER_ROW + 1 + DEFAULT_DATA_ROWS,
         columnCount: SHEET_COLUMN_COUNT,
         // 行高与字号对齐另两套录入台（vxe 行高 36 / 字号 12.5，vtable-sheet 行高 36 / 字号 12）。
         // Univer 默认 20px 行高 + 11pt 字号，三页并排时密度差最明显。
@@ -295,6 +573,46 @@ export const useEntrySheet = () => {
     hoverColCount = colCount;
   };
 
+  /**
+   * 表头插入列的目标下标（0-based，对应 defs 下标）。
+   * after=true 取选区右边界之后，否则取选区左边界。
+   * 表头右键会把整列选中，选区即"右键的那一列"；无选区时退化到活动单元格。
+   */
+  const currentColumnInsertIndex = (after: boolean): number => {
+    const ws = sheet.value;
+    const sel = selection.value;
+    if (ws && sel) {
+      const col = ws.getRange(sel.a1).getColumn();
+      return after ? col + sel.cols : col;
+    }
+    const base = ws?.getActiveCell()?.getColumn() ?? 0;
+    return after ? base + 1 : base;
+  };
+
+  /** 订阅"表头右键插入列"（左/右插入都走这里）；重复调用会覆盖旧订阅 */
+  const onInsertColumnRequest = (cb: (params: { index: number }) => void) => {
+    columnInsertCb = cb;
+  };
+
+  /**
+   * 表头右键「删除选中列」的目标范围（0-based，对应 defs 下标）。
+   * 表头右键会整列选中，选区列数与起始列就是用户要删的列；无选区时退化为活动单元格单列。
+   */
+  const currentSelectedColumns = (): { start: number; count: number } | null => {
+    const ws = sheet.value;
+    const sel = selection.value;
+    if (ws && sel) {
+      return { start: ws.getRange(sel.a1).getColumn(), count: sel.cols };
+    }
+    const base = ws?.getActiveCell()?.getColumn();
+    return base === undefined ? null : { start: base, count: 1 };
+  };
+
+  /** 订阅"表头右键删除列"；重复调用会覆盖旧订阅 */
+  const onDeleteColumnRequest = (cb: (params: { start: number; count: number }) => void) => {
+    columnDeleteCb = cb;
+  };
+
   /** 初始化：挂载容器，实例化 Univer 并创建空工作簿 */
   const init = (container: HTMLElement) => {
     if (univerInstance) return;
@@ -371,6 +689,73 @@ export const useEntrySheet = () => {
       { merge: true },
     );
     configService?.setConfig(SHEETS_NUMFMT_PLUGIN_CONFIG_KEY, { disableTextFormatAlert: true }, { merge: true });
+    // 右键菜单瘦身：'menu' 是 @univerjs/ui 的菜单配置 key（未导出常量），
+    // 由 MenuManagerService 在构建菜单时读取（行头 / 单元格 / 表头三种位置都走它）。
+    // 同样必须等建表、插件注册完成后再写，写法同上。
+    configService?.setConfig('menu', HIDDEN_CONTEXT_MENU_CONFIG, { merge: true });
+
+    /*
+     * 插入列菜单项：数量固定 1、不可编辑（本页一次只插一列，点菜单是打开列设置抽屉）。
+     * 菜单是在插件注册 / 每次 mergeMenu 时才进 MenuManagerService 的 _menu，createUniver 返回时
+     * 可能还是空的，所以先立即打一次补丁，再订阅 menuChanged$ 在后续变更后重打（幂等，见 WeakSet）。
+     */
+    const menuManager = injectorGetter?.call(univer)?.get(IMenuManagerService) as unknown as
+      | MenuManagerLike
+      | undefined;
+    const applyContextMenuPatch = () => {
+      if (!menuManager) return;
+      // 先裁剪树（单元格/表头只留业务清单），再改插入列的文案（节点被裁剪后仍是同一批工厂）
+      rebuildContextMenus(menuManager);
+      patchInsertColumnMenu(menuManager);
+    };
+    applyContextMenuPatch();
+    menuPatchSub = menuManager?.menuChanged$?.subscribe(applyContextMenuPatch) ?? null;
+
+    /*
+     * 表头行保护：表头固定占网格第 0 行（HEADER_ROW），
+     *   · 在表头上方插入行会把表头挤到下一行；
+     *   · 删除选中行若包含表头行会直接删掉表头；
+     * 两者都会让 readRecords / 数据验证 / 条件格式按 row 0 取表头的逻辑全部错位。
+     * 这里给插入行、删除行命令各加一道守卫，命中表头行时命令不执行（菜单点了也不生效）。
+     * 只拦「向上插入到表头」和「删除范围包含表头」，数据行之间的插入 / 删除不受影响。
+     */
+    const commandService = injectorGetter?.call(univer)?.get(ICommandService) as CommandServiceLike | undefined;
+    guardCommand(
+      commandService,
+      INSERT_ROW_COMMAND_ID,
+      (params) => params.direction === INSERT_DIRECTION_UP && (params.range?.startRow ?? HEADER_ROW) <= HEADER_ROW,
+    );
+    guardCommand(
+      commandService,
+      REMOVE_ROW_COMMAND_ID,
+      (params) => params.range?.startRow !== undefined && params.range.startRow <= HEADER_ROW,
+    );
+    /*
+     * 表头「在左侧 / 右侧插入列」：拦下原生插列，改走业务链路（打开新增列抽屉，在 defs 指定下标插入）。
+     * 原生命令只插入网格列、不同步 defs，放行会让表头/列宽/验证/导出全部错位。
+     * 没有订阅者时不拦截，保持原生行为（避免"点了没反应"）。
+     */
+    guardCommand(commandService, INSERT_MULTI_COLS_LEFT_COMMAND_ID, () => {
+      if (!columnInsertCb) return false;
+      columnInsertCb({ index: currentColumnInsertIndex(false) });
+      return true;
+    });
+    guardCommand(commandService, INSERT_MULTI_COLS_RIGHT_COMMAND_ID, () => {
+      if (!columnInsertCb) return false;
+      columnInsertCb({ index: currentColumnInsertIndex(true) });
+      return true;
+    });
+    /*
+     * 表头「删除选中列」：同样拦下原生删列，交回业务链路删 defs（见 useEntryOps.removeColumn）。
+     * 没有订阅者时不拦截，保持原生行为。
+     */
+    guardCommand(commandService, REMOVE_COL_CONFIRM_COMMAND_ID, () => {
+      if (!columnDeleteCb) return false;
+      const picked = currentSelectedColumns();
+      if (!picked) return false;
+      columnDeleteCb(picked);
+      return true;
+    });
 
     // 选区变化：刷新状态栏（A1 地址 / 尺寸 / 值矩阵）
     workbook.onSelectionChange((ranges) => {
@@ -401,6 +786,8 @@ export const useEntrySheet = () => {
       window.clearTimeout(commandTimer);
       commandTimer = null;
     }
+    menuPatchSub?.unsubscribe();
+    menuPatchSub = null;
     if (hoverFrame) {
       window.cancelAnimationFrame(hoverFrame);
       hoverFrame = 0;
@@ -414,6 +801,8 @@ export const useEntrySheet = () => {
     containerEl = null;
     pointerStart = null;
     cellPickCb = null;
+    columnInsertCb = null;
+    columnDeleteCb = null;
     hoverColCount = null;
     hoverPoint = null;
     hoverRowRect.value = null;
@@ -436,6 +825,21 @@ export const useEntrySheet = () => {
     if (!apiInstance) return;
     apiInstance.setTheme(buildUniverTheme());
     apiInstance.toggleDarkMode(dark);
+    // 网格线：Univer 默认把 gray.200 与 gray.900 按 7% 混合，肉眼几乎看不到（原来就是这么淡）。
+    // gridlinesColor 不经主题反色，明暗各给一档显式灰度。
+    // ⚠️ Facade 的 FWorksheet 没有 setGridlinesColor（直接调会抛 "not a function"），
+    //    只能走内部 mutation；用 mutation 而不是 set-gridlines-color 命令，避免每次切主题都往撤销栈里塞一条。
+    const ws = sheet.value;
+    const wb = workbookRef;
+    if (ws && wb) {
+      apiInstance
+        .executeCommand(GRIDLINES_COLOR_MUTATION_ID, {
+          color: dark ? GRIDLINE_DARK : GRIDLINE_LIGHT,
+          unitId: wb.getId(),
+          subUnitId: ws.getSheetId(),
+        })
+        .catch(() => undefined);
+    }
   };
 
   /** Facade API 出口：查找替换等少数能力需要直接调 univerAPI（没有对应的 sheet 方法） */
@@ -446,6 +850,9 @@ export const useEntrySheet = () => {
 
   /** 当前数据行数（不含表头） */
   const dataRowCount = (): number => Math.max(0, lastRow() - HEADER_ROW);
+
+  /** 当前网格行数上限（表头 + 默认 100 个数据行，随写入/删行变化）。整列选择的范围以它为准 */
+  const getRowCount = (): number => sheet.value?.getMaxRows() ?? 0;
 
   /**
    * 读整表：表头行跳过，按列定义把原始单元格矩阵还原成记录数组。
@@ -465,7 +872,9 @@ export const useEntrySheet = () => {
     const displays = hasDate ? range.getDisplayValues() : null;
     return matrix.map((row, r) =>
       defs.reduce<EntryRecord>((rec, d, i) => {
-        rec[d.field] = fromCellValue(d, row[i], displays?.[r]?.[i]);
+        // 项目 / 项目分区：扁平化成 project__id / project__code / project__name 三个字段，
+        // 与后端行结构一致；其余列直接写 field
+        setRecordValue(rec, d, fromCellValue(d, row[i], displays?.[r]?.[i]));
         return rec;
       }, {}),
     );
@@ -524,26 +933,26 @@ export const useEntrySheet = () => {
     cellPickCb = cb;
   };
 
-  /** 读某个院区单元格的当前值：优先取 custom，手工输入导致 custom 丢失时按名称反查 */
-  const getRegionValue = (row: number, col: number): RegionValue | null => {
+  /** 读某个「弹框选择」单元格的当前值（项目 / 项目分区）：优先取 custom，手工输入导致 custom 丢失时按名称反查 */
+  const getPickerValue = (row: number, col: number, type: PickerType): PickerValue | null => {
     const cell = sheet.value?.getRange(row, col).getCellDatas()[0]?.[0] ?? null;
     const custom = cell?.custom;
-    if (isRegionValue(custom)) {
-      return { name: custom.name, id: custom.id, code: custom.code };
+    if (isPickerValue(type, custom)) {
+      return pickerPlain(custom) as unknown as PickerValue;
     }
-    return findRegionByName(cell?.v);
+    return findPickerLeafByName(type, cell?.v);
   };
 
   /**
-   * 写某个院区单元格：v 存名称（原生渲染），custom 存完整业务对象。
+   * 写某个「弹框选择」单元格：v 存名称（原生渲染），custom 存完整业务对象。
    * 传 null 表示清空——必须同时把 custom 置 null，否则下次读回会拿到旧的 id/code。
    */
-  const setRegionCell = (row: number, col: number, region: RegionValue | null) => {
+  const setPickerCell = (row: number, col: number, type: PickerType, value: PickerValue | null) => {
     const ws = sheet.value;
     if (!ws) return;
     ws.getRange(row, col).setValue(
-      region
-        ? { v: region.name, custom: { name: region.name, id: region.id, code: region.code } }
+      value
+        ? { v: pickerNameOf(type, value), custom: pickerPlain(value) }
         : { v: '', custom: null },
     );
   };
@@ -576,28 +985,33 @@ export const useEntrySheet = () => {
    * 约束（对 1.3.0 源码核过）：createFilter 要求 endRow > startRow（至少表头 + 1 行），
    * 且表上已有 filter 时直接返回 null → 覆盖范围变化要先 remove() 再建。
    *
-   * ⚠️ 筛选区固定覆盖**整张网格**，不是"表头 + 当前数据行"。
-   *    根因（对 1.3.0 的 SheetsFilterRenderController 核过）：它用 `SelectionControl`
-   *    ——就是画选区的那套控件——把 filterModel 的 range 描一圈边，于是筛选范围在画布上
-   *    长得跟"选区"一模一样。range 只包住已有数据时，空表一进页面就挂着这个蓝框（用户反馈的
-   *    "默认还有高亮边框"），录一行数据框还跟着长。
-   *    把范围撑到整表后，右边与下边落到视口之外，可视区内两条边都不再出现。
-   *    代价：`_renderButtons` 对 range 内每一列都建漏斗 → 表头右侧的空列也会各带一个。
-   *    这是它的绘制口径（不看该列有没有内容），没有逐列开关；相比每页都挂着的蓝框，这个代价可接受。
-   *    附带好处：范围不再随数据行数增长而变化，列增删也天然被覆盖 → 不需要再 remove 重建，
-   *    用户已设的筛选条件不会被"结构变化"清掉。
+   * ⚠️ 筛选区范围 = 当前网格行数（不是固定的 SHEET_ROW_COUNT）。
+   *    本页默认就是「表头 + 100 个数据行」，网格行数 = 1 + 数据行数，
+   *    按 20000 建会直接抛 "Range is out of bounds"，整轮 applyChrome 中断。
+   *    代价：
+   *    1. 数据行较少时，filter 的下边框会落在可视区内（就是之前反馈的"蓝框"），行数越多越不明显；
+   *    2. 行数涨过覆盖范围要 remove 重建，会清掉用户已设的筛选条件。
+   *    这两点都是"范围不能越界"的必然结果。
    */
   const ensureFilter = () => {
     const ws = sheet.value;
     if (!ws) return;
+    /*
+     * ⚠️ 范围上界必须跟着网格行数走：按 SHEET_ROW_COUNT 建会抛
+     *    "Range is out of bounds"（createFilter 会校验 range 是否落在网格行/列内）。
+     *    空表连 createFilter 的最小范围（endRow > startRow）都不满足，直接不建，
+     *    等第一次新增行后由页面在 revision 里调用本函数补建。
+     */
+    const rowCount = Math.max(HEADER_ROW + 1, ws.getMaxRows());
     const existing = ws.getFilter();
     if (existing) {
       const r = existing.getRange().getRange();
-      if (r.endColumn >= SHEET_COLUMN_COUNT - 1 && r.endRow >= SHEET_ROW_COUNT - 1) return;
-      // 旧版按数据范围建的窄 filter 升级为整表范围
+      if (r.endColumn >= SHEET_COLUMN_COUNT - 1 && r.endRow >= rowCount - 1) return;
+      // 旧版按数据范围建的窄 filter，或行数涨过覆盖范围 → 重建（会清掉已设筛选条件）
       existing.remove();
     }
-    ws.getRange(0, 0, SHEET_ROW_COUNT, SHEET_COLUMN_COUNT).createFilter();
+    if (rowCount <= HEADER_ROW + 1) return;
+    ws.getRange(0, 0, rowCount, SHEET_COLUMN_COUNT).createFilter();
   };
 
   /** 表头必填星号：固定红，明暗底都够读；不随主题切换重下发 */
@@ -642,16 +1056,45 @@ export const useEntrySheet = () => {
     });
   };
 
+  /** 最近一次下发的冻结开关：网格行数变化后用它补下发（见 writeRecords） */
+  let freezeFirstColState = false;
+
+  /** 冻结：表头行恒冻结；freezeFirstCol 决定是否再冻结首列（本页传 false，不固定任何列） */
+  const applyFreeze = (freezeFirstCol: boolean) => {
+    freezeFirstColState = freezeFirstCol;
+    const ws = sheet.value;
+    if (!ws) return;
+    ws.setFreeze({
+      xSplit: freezeFirstCol ? 1 : 0,
+      ySplit: HEADER_ROW + 1,
+      startRow: HEADER_ROW + 1,
+      startColumn: freezeFirstCol ? 1 : 0,
+    });
+  };
+
   /**
    * 写数据区：先清掉超出新数据量的历史残留，再整块 setValues（一次命令，撤销可整体回退）。
    * 矩阵允许「标量 + ICellData」混合：院区列的 toCellValue 返回 { v, custom }，
    * FRange.setValues 逐格调 covertCellValue，official 1.3.0 明确支持这种混合写法。
+   *
+   * 行数随数据同步：网格初始为「表头 + 默认 100 个数据行」（见 buildWorkbookData），
+   * 空记录同样会占行（空串经 covertCellValue 变成 {v:''} 对象写入，不会剪掉），
+   * 因此默认 100 行在 lastRow()/dataRowCount() 上可见；写入更多行时按需扩容；
+   * 不做缩容 —— 删行的收缩由 Univer 原生 RemoveRowMutation 负责，而 clearContent 只清内容
+   * 不清单元格样式，强行缩行会让 lastRow() 与实际可见行数打架。
    */
   const writeRecords = (defs: ColDef[], records: EntryRecord[]) => {
     const ws = sheet.value;
     if (!ws || !defs.length) return;
     const prevLast = lastRow();
-    const rows = records.map((rec) => defs.map((d) => toCellValue(d, rec[d.field])));
+    const rows = records.map((rec) => defs.map((d) => toCellValue(d, recordValueOf(d, rec))));
+    const targetRowCount = HEADER_ROW + 1 + rows.length;
+    if (rows.length && ws.getMaxRows() < targetRowCount) {
+      ws.setRowCount(targetRowCount);
+      // ⚠️ Univer 的 SetFrozenCommand 在 `ySplit >= rowCount` 时直接返回 false：
+      //    网格行数扩容后按最近配置补一次，否则冻结可能不生效。
+      applyFreeze(freezeFirstColState);
+    }
     if (rows.length) {
       ws.getRange(HEADER_ROW + 1, 0, rows.length, defs.length).setValues(rows);
     }
@@ -661,9 +1104,9 @@ export const useEntrySheet = () => {
       const staleRows = prevLast - staleStart + 1;
       ws.getRange(staleStart, 0, staleRows, SHEET_COLUMN_COUNT).clearContent();
       // clearContent 走 ClearSelectionContentCommand，不清 ICellData.custom；
-      // 院区列的残留 custom 会让 lastRow() 误判还有数据，必须显式清掉
+      // 项目 / 项目分区列的残留 custom 会让 lastRow() 误判还有数据，必须显式清掉
       defs.forEach((d, i) => {
-        if (d.type !== 'region') return;
+        if (!isPickerType(d.type)) return;
         const clearing = Array.from({ length: staleRows }, () => [{ v: '', custom: null }]);
         ws.getRange(staleStart, i, staleRows, 1).setValues(clearing);
       });
@@ -726,6 +1169,9 @@ export const useEntrySheet = () => {
       // null = 清掉单元格级字色，回到 defaultStyle 的统一字号与主题默认色。
       // 不能省：列类型变更 / 旧配置残留时，这一格可能还挂着上一次写入的颜色。
       range.setFontColor(null);
+      // 数据区显式常规字重：表头是 bold，样式/复制粘贴带过来时数据行会继承成粗体，
+      // 这里统一压回 normal（本页没有字重编辑入口，不会覆盖用户手动设置）。
+      range.setFontWeight('normal');
       if (d.type === 'date' || d.type === 'percent') {
         /*
          * 文本列显式打一次 pattern '@'：toCellValue 里塞的 `s: { n: { pattern: '@' } }` 是
@@ -739,6 +1185,9 @@ export const useEntrySheet = () => {
       }
     });
   };
+
+  /** 最近一次数据验证实际覆盖的数据行数（网格行数不足时小于"数据行 + 余量"） */
+  let validatedCover = 0;
 
   /**
    * 下发数据验证。列类型只有两种会挂规则：
@@ -757,10 +1206,19 @@ export const useEntrySheet = () => {
     const ws = sheet.value;
     const api = apiInstance;
     if (!ws || !api) return;
-    const cover = Math.min(SHEET_ROW_COUNT - HEADER_ROW - 1, Math.max(dataRowCount(), 300) + 200);
+    /*
+     * ⚠️ 范围上界必须跟着网格行数走：新建表单默认 100 个数据行，行数由「新增行」继续往上长，
+     *    若仍按"300 + 200 余量"给 500 行，Univer 会抛 "Range is out of bounds"，
+     *    验证下发整体失败（下拉列没规则、数字区间不生效），控制台每次建表都报一条。
+     *    网格行数不足时按实际行数下发；行数涨了由页面在 revision 里比对 validatedCover 补下发。
+     */
+    const maxCover = Math.max(0, ws.getMaxRows() - HEADER_ROW - 1);
+    const cover = Math.min(SHEET_ROW_COUNT - HEADER_ROW - 1, maxCover, Math.max(dataRowCount(), 300) + 200);
+    validatedCover = cover;
+    if (cover <= 0) return;
     defs.forEach((d, i) => {
       const colRange = ws.getRange(HEADER_ROW + 1, i, cover, 1);
-      if (d.type === 'select' && d.options?.length) {
+      if (isOptionType(d.type) && d.options?.length) {
         const rule = api
           .newDataValidation()
           .requireValueInList([...d.options])
@@ -783,6 +1241,9 @@ export const useEntrySheet = () => {
       colRange.setDataValidation(null);
     });
   };
+
+  /** 数据验证当前覆盖的数据行数（页面在 revision 里比对，行数涨过它时补下发） */
+  const validationCoverRows = (): number => validatedCover;
 
   /**
    * 弹出某格的原生数据验证下拉（必须该格挂着 LIST 规则）。
@@ -840,18 +1301,6 @@ export const useEntrySheet = () => {
         .setRanges([ws.getRange(HEADER_ROW + 1, i, Math.min(rows, 2000), 1).getRange()])
         .build();
       ws.addConditionalFormattingRule(rule);
-    });
-  };
-
-  /** 冻结：表头行恒冻结；freezeFirstCol 决定是否再冻结首列（本页传 false，不固定任何列） */
-  const applyFreeze = (freezeFirstCol: boolean) => {
-    const ws = sheet.value;
-    if (!ws) return;
-    ws.setFreeze({
-      xSplit: freezeFirstCol ? 1 : 0,
-      ySplit: HEADER_ROW + 1,
-      startRow: HEADER_ROW + 1,
-      startColumn: freezeFirstCol ? 1 : 0,
     });
   };
 
@@ -993,12 +1442,15 @@ export const useEntrySheet = () => {
     getApi,
     lastRow,
     dataRowCount,
+    getRowCount,
     readRecords,
     readColumn,
     normalizePercentCells,
     onCellClick,
-    getRegionValue,
-    setRegionCell,
+    onInsertColumnRequest,
+    onDeleteColumnRequest,
+    getPickerValue,
+    setPickerCell,
     setCellText,
     getCellText,
     ensureFilter,
@@ -1008,6 +1460,7 @@ export const useEntrySheet = () => {
     applyColumnVisibility,
     applyColumnFormats,
     applyDataValidation,
+    validationCoverRows,
     showOptionDropdown,
     applyDataBars,
     applyFreeze,

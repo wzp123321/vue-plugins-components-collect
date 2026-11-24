@@ -14,11 +14,10 @@
 import { ref } from 'vue';
 import type { Ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { HEADER_ROW, displayTextOf, emptyValueFor, makeEmptyRecord, toCellValue, type ColDef, type ColRule, type ColType, type CrossRule, type EntryRecord } from './schema';
-import { findRegionByName } from './region-data';
+import { DEFAULT_COLS, HEADER_ROW, displayTextOf, emptyValueFor, isBlank, isOptionType, isPickerType, makeEmptyRecord, recordIsEmpty, recordSignature, recordValueOf, removeRecordValue, setRecordValue, toCellValue, typeLabel, type ColDef, type ColRule, type ColType, type CrossRule, type EntryRecord } from './schema';
+import { findPickerLeafByName } from './project-data';
 import type { EntrySheet } from './useEntrySheet';
 import type { CellError, EntryRules } from './useEntryRules';
-import { rowIsEmpty as rowIsEmptyOf, rowSignature as rowSignatureOf } from '@/utils/bi-entry';
 
 /** 模板：只有列结构，没有数据（加载时再决定数据保留与否） */
 export interface ColumnTemplate {
@@ -31,6 +30,9 @@ const TPL_KEY = 'univer_entry_templates';
 
 /** 新增列的默认宽度 */
 const NEW_COL_WIDTH = 120;
+
+/** 物理字段名约定：字母 / 下划线开头，只含字母数字下划线 */
+const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * 数据操作层。
@@ -47,7 +49,7 @@ export const useEntryOps = (
 ) => {
   const submitting = ref(false);
   const templates = ref<ColumnTemplate[]>([]);
-  let colSeq = 0;
+  let colSeq = DEFAULT_COLS.length;
 
   // ===================== 行操作 =====================
   /** 追加一行空记录（不即时校验：必填/规则统一在「保存」时结算，录入过程不打扰） */
@@ -135,8 +137,8 @@ export const useEntryOps = (
   };
 
   // ===================== 数据质量 =====================
-  // 空行判定走 utils/bi-entry.ts 的统一口径（按 defs 的业务列逐格判空）
-  const rowIsEmpty = (rec: EntryRecord): boolean => rowIsEmptyOf(defs.value, rec);
+  // 空行判定走 schema 的统一口径（项目 / 分区按三个平铺业务字段判空）
+  const rowIsEmpty = (rec: EntryRecord): boolean => recordIsEmpty(defs.value, rec);
   const emptyRowCount = (): number => sheetApi.readRecords(defs.value).filter(rowIsEmpty).length;
 
   /** 一键删除空行（所有可见列都为空） */
@@ -163,8 +165,8 @@ export const useEntryOps = (
         kept.push(r);
         return;
       }
-      // 院区值是对象，String() 会把它压成 [object Object] 导致不同院区被误判为重复行
-      const sig = rowSignatureOf(defs.value, r);
+      // 项目 / 分区值是三个平铺字段，按 recordSignature 统一参与去重
+      const sig = recordSignature(defs.value, r);
       if (seen.has(sig)) extra++;
       else {
         seen.add(sig);
@@ -188,8 +190,49 @@ export const useEntryOps = (
   };
 
   // ===================== 列操作 =====================
+  /**
+   * 项目 / 项目分区列只能各有一列：扁平行里它们分别占固定的三个业务字段
+   * （project__id/__code/__name、project_zone_id/_code/_name），多出一列会互相覆盖。
+   */
+  const pickerTaken = (type: ColType, exceptField?: string): ColDef | undefined =>
+    isPickerType(type) ? defs.value.find((d) => d.type === type && d.field !== exceptField) : undefined;
+
+  /** 下一个可用的物理字段名（新增抽屉预填用；只读不占号，删列不回收编号） */
+  const nextColumnField = (): string => `col_${colSeq + 1}`;
+
+  /**
+   * 落定物理字段名：用户填了就用（校验格式 + 全表唯一，并推进递增号），
+   * 留空则按 col_N 递增生成；删除列不回退 colSeq，保证编号单调递增。
+   * 返回 null 表示校验不通过（已提示），调用方直接中断。
+   */
+  const resolveField = (preferred?: string): string | null => {
+    const name = (preferred ?? '').trim();
+    if (name) {
+      if (!FIELD_NAME_PATTERN.test(name)) {
+        ElMessage.warning('物理字段名需以字母或下划线开头，只能包含字母、数字、下划线');
+        return null;
+      }
+      if (defs.value.some((d) => d.field === name)) {
+        ElMessage.warning(`物理字段名「${name}」已存在`);
+        return null;
+      }
+      const m = /^col_(\d+)$/.exec(name);
+      if (m) colSeq = Math.max(colSeq, Number(m[1]));
+      return name;
+    }
+    let candidate = `col_${colSeq + 1}`;
+    const taken = new Set(defs.value.map((d) => d.field));
+    while (taken.has(candidate)) {
+      colSeq += 1;
+      candidate = `col_${colSeq + 1}`;
+    }
+    colSeq += 1;
+    return candidate;
+  };
+
   /** 新增列：插到末尾，回填空值（不预选首项），立即重下发验证与列宽 */
   const addColumn = (input: {
+    field?: string;
     label: string;
     type: ColType;
     required?: boolean;
@@ -205,15 +248,19 @@ export const useEntryOps = (
       ElMessage.warning('请输入列名');
       return;
     }
-    colSeq += 1;
-    const field = `col_${colSeq}_${Date.now().toString(36)}`;
+    if (pickerTaken(input.type)) {
+      ElMessage.warning(`已存在${typeLabel[input.type]}列，不能重复添加`);
+      return;
+    }
+    const field = resolveField(input.field);
+    if (!field) return;
     defs.value = [
       ...defs.value,
       {
         field,
         label,
         type: input.type,
-        options: input.type === 'select' ? input.options : undefined,
+        options: isOptionType(input.type) ? input.options : undefined,
         required: input.required ?? false,
         visible: input.visible !== false,
         width: input.width ?? NEW_COL_WIDTH,
@@ -228,11 +275,104 @@ export const useEntryOps = (
     ElMessage.success(`已新增列「${label}」`);
   };
 
-  /** 改列定义（名称/类型/必填/规则/选项/宽度/可见性）：定义变了就要重写表头与验证 */
+  /**
+   * 在指定下标插入一列（表头右键「在左侧 / 右侧插入列」走这里）。
+   * index 由网格层按选区算出，钳制到 [0, defs.length]；数据整体右移、原位留空。
+   * ⚠️ 必须先按旧 defs 读出数据：readRecords 按列下标取格，defs 一插列下标映射就失效。
+   */
+  const insertColumnAt = (
+    index: number,
+    input: {
+      field?: string;
+      label: string;
+      type: ColType;
+      required?: boolean;
+      visible?: boolean;
+      options?: string[];
+      rules?: ColRule;
+      cross?: CrossRule[];
+      width?: number;
+      dateFormat?: string;
+    },
+  ) => {
+    const label = input.label.trim();
+    if (!label) {
+      ElMessage.warning('请输入列名');
+      return;
+    }
+    if (pickerTaken(input.type)) {
+      ElMessage.warning(`已存在${typeLabel[input.type]}列，不能重复添加`);
+      return;
+    }
+    const field = resolveField(input.field);
+    if (!field) return;
+    const at = Math.max(0, Math.min(index, defs.value.length));
+    const records = sheetApi.readRecords(defs.value);
+    const next = defs.value.slice();
+    next.splice(at, 0, {
+      field,
+      label,
+      type: input.type,
+      options: isOptionType(input.type) ? input.options : undefined,
+      required: input.required ?? false,
+      visible: input.visible !== false,
+      width: input.width ?? NEW_COL_WIDTH,
+      rules: input.rules,
+      cross: input.cross,
+      dateFormat: input.type === 'date' ? input.dateFormat : undefined,
+    });
+    defs.value = next;
+    sheetApi.writeRecords(defs.value, records);
+    rebuild();
+    ElMessage.success(`已新增列「${label}」`);
+  };
+
+  /** 改列定义（字段名/名称/类型/必填/规则/选项/宽度/可见性）：定义变了就要重写表头与验证 */
   const updateColumn = (field: string, patch: Partial<ColDef>) => {
-    defs.value = defs.value.map((d) => (d.field === field ? { ...d, ...patch } : d));
+    const prev = defs.value.find((d) => d.field === field);
+    if (!prev) return;
+    if (patch.type && pickerTaken(patch.type, field)) {
+      ElMessage.warning(`已存在${typeLabel[patch.type]}列，不能重复设置`);
+      return;
+    }
+    const wanted = patch.field?.trim() ?? '';
+    const renaming = !!wanted && wanted !== field;
+    if (renaming) {
+      if (!FIELD_NAME_PATTERN.test(wanted)) {
+        ElMessage.warning('物理字段名需以字母或下划线开头，只能包含字母、数字、下划线');
+        return;
+      }
+      if (defs.value.some((d) => d.field === wanted)) {
+        ElMessage.warning(`物理字段名「${wanted}」已存在`);
+        return;
+      }
+    }
+    const nextDef: ColDef = { ...prev, ...patch, field: renaming ? wanted : field };
+    // 改字段名必须先按旧结构与旧列读一遍，改完 defs 再迁移，否则这一列的值会读丢
+    const oldRecords = renaming ? sheetApi.readRecords(defs.value) : null;
+    defs.value = defs.value.map((d) => (d.field === field ? nextDef : d));
     // 类型变化会让旧值不再合法（如数字列改成下拉），重写一遍让值按新类型归一化
     const records = sheetApi.readRecords(defs.value);
+    if (oldRecords) {
+      records.forEach((r, i) => {
+        const old = oldRecords[i];
+        if (old) setRecordValue(r, nextDef, recordValueOf(prev, old));
+      });
+    }
+    /*
+     * 下拉选项被删掉后，已填报单元格里不能留「已不存在的选项」：
+     * 按最新选项集合过滤，不在集合内的值直接清空。
+     * 只在选项集合真的变了才做：改列宽 / 必填等无关配置不该顺手清掉已填值。
+     */
+    const optionsChanged = JSON.stringify(prev.options ?? []) !== JSON.stringify(nextDef.options ?? []);
+    if (optionsChanged && isOptionType(nextDef.type)) {
+      const allowed = new Set((nextDef.options ?? []).map((o) => String(o)));
+      records.forEach((r) => {
+        const v = recordValueOf(nextDef, r);
+        if (isBlank(v)) return;
+        if (!allowed.has(String(v))) setRecordValue(r, nextDef, emptyValueFor(nextDef));
+      });
+    }
     sheetApi.writeRecords(defs.value, records);
     rebuild();
   };
@@ -241,10 +381,11 @@ export const useEntryOps = (
   const removeColumn = (field: string) => {
     const idx = defs.value.findIndex((d) => d.field === field);
     if (idx < 0) return;
+    const removed = defs.value[idx];
     const ws = sheetApi.sheet.value;
     const records = sheetApi.readRecords(defs.value).map((r) => {
       const next = { ...r };
-      delete next[field];
+      removeRecordValue(next, removed);
       return next;
     });
     defs.value = defs.value.filter((d) => d.field !== field);
@@ -280,16 +421,21 @@ export const useEntryOps = (
     const idx = defs.value.findIndex((d) => d.field === field);
     if (idx < 0) return;
     const src = defs.value[idx];
+    // 项目 / 分区列占用固定的三个业务字段，复制出来会与原列互相覆盖，不予复制
+    if (isPickerType(src.type)) {
+      ElMessage.warning(`${src.label}列不能复制`);
+      return;
+    }
     // 先按旧结构读出数据（列插入会让 defs 错位，必须在改 defs 前读）
     const records = sheetApi.readRecords(defs.value);
-    colSeq += 1;
-    const newField = `col_${colSeq}_${Date.now().toString(36)}`;
+    const newField = resolveField();
+    if (!newField) return;
     const clone: ColDef = JSON.parse(JSON.stringify(src));
     clone.field = newField;
     clone.label = `${src.label}副本`;
-    // 源列数据逐行拷到新列
+    // 源列数据逐行拷到新列（项目 / 分区按三个业务字段整体拷贝）
     records.forEach((r) => {
-      r[newField] = r[field];
+      setRecordValue(r, clone, recordValueOf(src, r));
     });
     // 结构：插到原列右侧
     const next = defs.value.slice();
@@ -322,11 +468,11 @@ export const useEntryOps = (
         value = n;
       }
     }
-    if (def.type === 'region') {
-      // 院区按名称反查，保证写进去的单元格同时带上 id / code
-      const hit = rawValue ? findRegionByName(rawValue) : null;
+    if (isPickerType(def.type)) {
+      // 项目 / 项目分区按名称反查，保证写进去的单元格同时带上 id / code
+      const hit = rawValue ? findPickerLeafByName(def.type, rawValue) : null;
       if (rawValue && !hit) {
-        ElMessage.warning('院区名称不在院区列表中，请核对后重试');
+        ElMessage.warning(`${def.label}名称不存在，请核对后重试`);
         return;
       }
       value = hit;
@@ -394,13 +540,14 @@ export const useEntryOps = (
 
   const applyTemplate = (t: ColumnTemplate, keepData: boolean) => {
     const nextDefs = JSON.parse(JSON.stringify(t.defs)) as ColDef[];
-    const fields = new Set(nextDefs.map((d) => d.field));
+    const prevDefs = new Map(defs.value.map((d) => [d.field, d]));
     let records: EntryRecord[] = [];
     if (keepData) {
       records = sheetApi.readRecords(defs.value).map((r) => {
         const next: EntryRecord = {};
         nextDefs.forEach((d) => {
-          next[d.field] = fields.has(d.field) && d.field in r ? r[d.field] : emptyValueFor(d);
+          const src = prevDefs.get(d.field);
+          setRecordValue(next, d, src ? recordValueOf(src, r) : emptyValueFor(d));
         });
         return next;
       });
@@ -438,12 +585,12 @@ export const useEntryOps = (
    * 模拟服务端校验：真实项目替换成接口调用即可。
    * 故意只放"前端不该知道"的规则，用来演示前后端两段校验合并回同一张错误表。
    */
-  const serverValidate = async (payload: EntryRecord[]): Promise<CellError[]> => {
+  const serverValidate = async (payload: Array<{ rec: EntryRecord; dataIndex: number }>): Promise<CellError[]> => {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 300);
     });
     const out: CellError[] = [];
-    payload.forEach((rec, dataIndex) => {
+    payload.forEach(({ rec, dataIndex }) => {
       const push = (field: string, msg: string) => {
         const colIndex = defs.value.findIndex((d) => d.field === field);
         out.push({
@@ -452,7 +599,7 @@ export const useEntryOps = (
           field,
           colIndex,
           label: defs.value[colIndex]?.label ?? field,
-          rowLabel: defs.value[0] ? displayTextOf(defs.value[0], rec[defs.value[0].field]) : '',
+          rowLabel: defs.value[0] ? displayTextOf(defs.value[0], recordValueOf(defs.value[0], rec)) : '',
           msg,
         });
       };
@@ -463,13 +610,11 @@ export const useEntryOps = (
   };
 
   const submit = async (): Promise<boolean> => {
-    // 1) 空行不参与提交：先剔除，再全量复检（唯一性计数会随行数变化）
+    // 1) 空行只从提交数据里剔除，不动表格：带 dataIndex 保留真实行号，服务端错误才能落回原行
     const records = sheetApi.readRecords(defs.value);
-    const kept = records.filter((r) => !rowIsEmpty(r));
-    if (kept.length !== records.length) {
-      sheetApi.writeRecords(defs.value, kept);
-      ElMessage.info(`已忽略 ${records.length - kept.length} 个空行`);
-    }
+    const kept = records
+      .map((rec, dataIndex) => ({ rec, dataIndex }))
+      .filter(({ rec }) => !rowIsEmpty(rec));
     if (!kept.length) {
       ElMessage.warning('没有可提交的数据');
       return false;
@@ -510,6 +655,8 @@ export const useEntryOps = (
     removeEmptyRows,
     removeDuplicateRows,
     addColumn,
+    insertColumnAt,
+    nextColumnField,
     updateColumn,
     removeColumn,
     moveColumn,

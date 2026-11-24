@@ -23,6 +23,20 @@ export interface ColumnCaps {
   width?: boolean;
   /** 支持百分比列（目前仅 Univer 实现；其余引擎不显示该类型 chip） */
   percent?: boolean;
+  /** 支持「项目 / 项目分区」内置类型（目前仅 Univer 实现） */
+  project?: boolean;
+  /** 支持院区类型（默认支持；显式 false 用于已移除院区的引擎，如 Univer） */
+  region?: boolean;
+  /** 支持编辑物理字段名（默认不显示；Univer 需要直接对接后端字段） */
+  field?: boolean;
+  /** 是否显示校验规则分区（长度 / 正则 / 整列唯一），默认显示 */
+  rules?: boolean;
+  /** 是否显示跨列规则分区，默认显示 */
+  cross?: boolean;
+  /** 是否显示底部「删除该列」区，默认显示 */
+  remove?: boolean;
+  /** 是否显示「显示」开关，默认显示 */
+  visible?: boolean;
 }
 
 /** 抽屉确认后交给各引擎回写的草稿（空值已裁掉） */
@@ -38,7 +52,15 @@ export interface ColumnDraft extends BiColLike {
 
 /** 抽屉内部草稿：options / rules / cross 定为必填形态，省去逐处判空 */
 export interface DraftState extends ColumnDraft {
+  /** 物理字段名草稿（编辑模式初值取原 field；改名由父级按它迁移数据） */
+  fieldName: string;
   options: string[];
   rules: ColRule;
   cross: CrossRule[];
 }
+
+/** 新增模式回传：物理字段名可留空，由引擎按 col_N 规则生成 */
+export type ColumnAddDraft = Omit<ColumnDraft, 'field'> & { field?: string };
+
+/** 编辑模式回传：field 是**改名后的**物理字段名，originalField 用于定位原列 */
+export type ColumnEditDraft = ColumnDraft & { originalField: string };

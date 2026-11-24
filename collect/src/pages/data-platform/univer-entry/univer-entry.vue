@@ -78,15 +78,17 @@
       :column="columnConfigTarget"
       :add="columnConfigAddMode"
       :siblings="defs"
-      :caps="{ width: true, percent: true }"
+      :next-field="columnNextField"
+      :caps="{ field: true, rules: false, cross: false, remove: false, visible: false, width: false, percent: true, project: true, region: false }"
       @confirm="onColumnConfigConfirm"
       @add="onColumnConfigAdd"
       @remove="onColumnConfigRemove"
     />
-    <RegionPickerDialog
-      v-model:visible="regionPickerVisible"
-      :current="regionPickerCurrent"
-      @confirm="onRegionPicked"
+    <EntityPickerDialog
+      v-model:visible="picker.visible"
+      :type="picker.type"
+      :current="picker.current"
+      @confirm="onPickerConfirm"
     />
     <FillDialog v-model:visible="fillVisible" :defs="defs" :ops="ops" />
     <HelpDialog v-model:visible="helpVisible" />
@@ -100,13 +102,13 @@ import { ElMessage } from 'element-plus';
 import EntryToolbar from './components/EntryToolbar.vue';
 import ColumnDrawer from './components/ColumnDrawer.vue';
 import BiColumnDrawer from '@/components/bi-column-drawer/bi-column-drawer.vue';
-import type { ColumnDraft } from '@/components/bi-column-drawer/types';
+import type { ColumnAddDraft, ColumnEditDraft } from '@/components/bi-column-drawer/types';
 import FillDialog from './components/FillDialog.vue';
 import FindBar from './components/FindBar.vue';
 import HelpDialog from './components/HelpDialog.vue';
-import RegionPickerDialog from './components/RegionPickerDialog.vue';
-import type { RegionValue } from './region-data';
-import { DEFAULT_COLS, HEADER_ROW, SHEET_ROW_COUNT, genSampleRecords, rowIsEmpty, rowSignature, type ColDef } from './schema';
+import EntityPickerDialog from './components/EntityPickerDialog.vue';
+import type { PickerType, PickerValue } from './project-data';
+import { DEFAULT_COLS, DEFAULT_DATA_ROWS, HEADER_ROW, isOptionType, isPickerType, makeEmptyRecord, recordIsEmpty, recordSignature, type ColDef, type EntryRecord } from './schema';
 import { useEntrySheet } from './useEntrySheet';
 import { useEntryRules } from './useEntryRules';
 import { useEntryOps } from './useEntryOps';
@@ -133,8 +135,12 @@ const columnDrawer = ref(false);
 /** 点列标 → 单列配置（与另两套同一份共享抽屉）；工具栏「列设置」仍走全量列表 */
 const columnConfigVisible = ref(false);
 const columnConfigField = ref('');
+/** 新增模式下预填的物理字段名（打开抽屉时取一次，确认后由 ops 推进递增号） */
+const columnNextField = ref('');
 /** 新增模式：工具栏「新增列」打开同一个抽屉，但不绑定任何已有列 */
 const columnConfigAddMode = ref(false);
+/** 表头右键「在左/右侧插入列」的目标下标：非 null 时确认后插到该位置，否则追加到末尾 */
+const columnInsertAt = ref<number | null>(null);
 const columnConfigTarget = computed(() =>
   (columnConfigAddMode.value ? null : defs.value.find((d) => d.field === columnConfigField.value) ?? null)
 );
@@ -143,11 +149,16 @@ const helpVisible = ref(false);
 const totalRows = ref(0);
 const dirtyRows = ref(0);
 
-// ===================== 院区选择弹框状态 =====================
-const regionPickerVisible = ref(false);
-/** 本次弹框要回填的单元格坐标（0-based） */
-const regionPickerCell = reactive({ row: -1, col: -1 });
-const regionPickerCurrent = ref<RegionValue | null>(null);
+// ===================== 项目 / 项目分区选择弹框状态 =====================
+/** type 决定用哪棵树、哪套字段（project__id / project_zone_id 等） */
+const picker = reactive<{
+  visible: boolean;
+  type: PickerType;
+  /** 本次弹框要回填的单元格坐标（0-based） */
+  row: number;
+  col: number;
+  current: PickerValue | null;
+}>({ visible: false, type: 'project', row: -1, col: -1, current: null });
 
 /**
  * 进页面/重建结构后**清掉选区**，不留任何默认选中格。
@@ -200,16 +211,12 @@ const ops = useEntryOps(sheetApi, defs, rules, applyChrome);
 
 // ===================== 脏行统计（无行对象，靠与基线快照逐格比对） =====================
 let baseline: string[] = [];
-/** 上一轮读取到的行签名：用来定位"哪几行被改过"，行级校验只重算这些行 */
-let prevSigs: string[] = [];
-/** 院区值是对象，String() 会退化成 [object Object]，统一走共用签名函数 */
-const signatureOf = (rec: Record<string, unknown>): string => rowSignature(defs.value, rec);
+/** 项目 / 分区是三个平铺字段，统一走 recordSignature 参与脏行比对 */
+const signatureOf = (rec: Record<string, unknown>): string => recordSignature(defs.value, rec);
 
 const markBaseline = () => {
   const records = sheetApi.readRecords(defs.value);
   baseline = records.map(signatureOf);
-  // 行级校验的"上一轮快照"与基线同步，避免初始化那一次把整表当成改动
-  prevSigs = [...baseline];
   dirtyRows.value = 0;
 };
 
@@ -308,30 +315,44 @@ const colIndexOfLetters = (letters: string): number =>
   [...letters].reduce((n, ch) => n * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
 
 const lastHeaderCol = ref(-1);
+/** 最近一次按下的鼠标键（0=左键）。顶部列头右键只弹原生菜单，不能打开列设置抽屉 */
+let lastPointerButton = 0;
+
+/** 整列选区 → 打开单列配置抽屉；点列头与选区变化都走这里，靠 lastHeaderCol 去重 */
+const openHeaderColumnDrawer = (a1: string | undefined) => {
+  if (!a1) return;
+  const shorthand = /^([A-Z]+):\1$/.exec(a1);
+  const full = /^([A-Z]+)1:\1(\d+)$/.exec(a1);
+  let letters = '';
+  if (shorthand) letters = shorthand[1];
+  else if (full && Number(full[2]) >= sheetApi.getRowCount()) letters = full[1];
+  if (!letters) return;
+  const col = colIndexOfLetters(letters);
+  if (col < 0 || col === lastHeaderCol.value) return;
+  const d = defs.value[col];
+  if (!d) return;
+  lastHeaderCol.value = col;
+  columnConfigAddMode.value = false;
+  columnConfigField.value = d.field;
+  columnConfigVisible.value = true;
+};
+
 watch(
   () => sheetApi.selection.value?.a1,
   (a1) => {
-    if (!a1) return;
-    const shorthand = /^([A-Z]+):\1$/.exec(a1);
-    const full = /^([A-Z]+)1:\1(\d+)$/.exec(a1);
-    let letters = '';
-    if (shorthand) letters = shorthand[1];
-    else if (full && Number(full[2]) >= SHEET_ROW_COUNT) letters = full[1];
-    if (!letters) return;
-    const col = colIndexOfLetters(letters);
-    if (col < 0 || col === lastHeaderCol.value) return;
-    const d = defs.value[col];
-    if (!d) return;
-    lastHeaderCol.value = col;
-    columnConfigAddMode.value = false;
-    columnConfigField.value = d.field;
-    columnConfigVisible.value = true;
+    // 右键（含中键）引起的整列选中一律不打开抽屉，只有左键点列头才打开
+    if (lastPointerButton !== 0) return;
+    openHeaderColumnDrawer(a1);
   },
 );
 
 /** 抽屉关闭后复位，否则同一列第二次点击不会再弹 */
 watch(columnConfigVisible, (v) => {
-  if (!v) lastHeaderCol.value = -1;
+  if (!v) {
+    lastHeaderCol.value = -1;
+    // 表头插入列的定位只在本次抽屉内有效，关闭即作废（下次工具栏新增仍走末尾追加）
+    columnInsertAt.value = null;
+  }
 });
 
 /** 列设置（全量列表）里点「配置」：打开同一份单列配置抽屉 */
@@ -343,14 +364,26 @@ const openColumnConfig = (field: string) => {
 
 /** 工具栏「新增列」：打开同一个抽屉的新增模式（不绑定已有列） */
 const openAddColumn = () => {
+  columnInsertAt.value = null;
   columnConfigAddMode.value = true;
   columnConfigField.value = '';
+  columnNextField.value = ops.nextColumnField();
   columnConfigVisible.value = true;
 };
 
-/** 新增模式确认：ops.addColumn 会重写表头/数据并走 applyChrome 重建筛选区 */
-const onColumnConfigAdd = (d: Omit<ColumnDraft, 'field'>) => {
-  ops.addColumn({
+/** 表头右键「在左/右侧插入列」：拦下原生插列后由网格层回调到这里，定位到指定下标 */
+const openInsertColumn = (index: number) => {
+  columnInsertAt.value = index;
+  columnConfigAddMode.value = true;
+  columnConfigField.value = '';
+  columnNextField.value = ops.nextColumnField();
+  columnConfigVisible.value = true;
+};
+
+/** 新增模式确认：有插入定位就插到该下标，否则追加到末尾（两者都会重写表头/数据并重建） */
+const onColumnConfigAdd = (d: ColumnAddDraft) => {
+  const payload = {
+    field: d.field,
     label: d.label,
     type: d.type,
     required: d.required,
@@ -360,20 +393,25 @@ const onColumnConfigAdd = (d: Omit<ColumnDraft, 'field'>) => {
     rules: d.rules,
     cross: d.cross?.length ? d.cross : undefined,
     dateFormat: d.dateFormat,
-  });
+  };
+  if (columnInsertAt.value !== null) ops.insertColumnAt(columnInsertAt.value, payload);
+  else ops.addColumn(payload);
 };
 
 /** 共享抽屉确认：改列定义走 ops.updateColumn（重写表头 + 重下发验证 + 重校） */
-const onColumnConfigConfirm = (d: ColumnDraft) => {
-  const target = columnConfigTarget.value;
-  ops.updateColumn(d.field, {
+const onColumnConfigConfirm = (d: ColumnEditDraft) => {
+  // originalField 是打开抽屉时的物理字段名；field 是可能被改过的新字段名
+  const original = d.originalField || d.field;
+  const target = defs.value.find((x) => x.field === original);
+  ops.updateColumn(original, {
+    field: d.field !== original ? d.field : undefined,
     label: d.label,
     type: d.type,
     required: !!d.required,
     visible: d.visible,
     width: d.width ?? target?.width ?? 120,
     dateFormat: d.type === 'date' ? d.dateFormat : undefined,
-    options: d.type === 'select' ? d.options : undefined,
+    options: isOptionType(d.type) ? d.options : undefined,
     rules: d.rules,
     cross: d.cross?.length ? d.cross : undefined,
   });
@@ -384,11 +422,11 @@ const onColumnConfigRemove = () => {
   if (columnConfigField.value) ops.removeColumn(columnConfigField.value);
 };
 
-// ===================== 院区单元格：双击弹出选择器 =====================
+// ===================== 项目 / 项目分区单元格：双击弹出选择器 =====================
 /**
  * 交互口径（对齐 Excel / 飞书多维表格这类带选择器的表格）：
  *   - **单击只选中**，不弹任何东西 → 用户可以正常 Ctrl+C 复制、Ctrl+V 粘贴、拖填充柄；
- *   - **双击才进入编辑**：院区列弹院区选择框。
+ *   - **双击才进入编辑**：项目 / 项目分区列弹对应的树选择框。
  * 早期是单击即弹，结果是"想复制一个单元格的数据根本做不到"（一按就弹框、焦点被抢走）。
  *
  * 下拉列（select）不走这里：它挂的是 Univer 原生 LIST 规则（renderMode TEXT，静态不画箭头），
@@ -396,23 +434,22 @@ const onColumnConfigRemove = () => {
  */
 const lastClickCell = reactive({ row: -1, col: -1 });
 
-/** 弹框确定 / 清除：把选中的 {name,id,code} 回填到点击的那个单元格 */
-const onRegionPicked = (value: RegionValue | null) => {
-  const { row, col } = regionPickerCell;
-  if (row > HEADER_ROW && col >= 0) sheetApi.setRegionCell(row, col, value);
-  regionPickerCell.row = -1;
-  regionPickerCell.col = -1;
+/** 弹框确定 / 清除：把选中的结构化值回填到点击的那个单元格 */
+const onPickerConfirm = (value: PickerValue | null) => {
+  const { row, col, type } = picker;
+  if (row > HEADER_ROW && col >= 0) sheetApi.setPickerCell(row, col, type, value);
+  picker.row = -1;
+  picker.col = -1;
+  picker.current = null;
 };
 
-/** 该列是否需要"双击进选择器" */
-const isPickerColumn = (def: ColDef | undefined): boolean => def?.type === 'region';
-
-/** 在指定格上打开院区选择器 */
-const openPickerAt = (row: number, col: number) => {
-  regionPickerCell.row = row;
-  regionPickerCell.col = col;
-  regionPickerCurrent.value = sheetApi.getRegionValue(row, col);
-  regionPickerVisible.value = true;
+/** 在指定格上打开项目 / 项目分区选择器 */
+const openPickerAt = (row: number, col: number, type: PickerType) => {
+  picker.row = row;
+  picker.col = col;
+  picker.type = type;
+  picker.current = sheetApi.getPickerValue(row, col, type);
+  picker.visible = true;
 };
 
 /**
@@ -429,17 +466,18 @@ const onGridDblClick = (e: MouseEvent) => {
   const c = lastClickCell;
   if (c.row < 0) return;
   if (c.row <= HEADER_ROW || c.col < 0 || c.col >= defs.value.length) return;
-  if (!isPickerColumn(defs.value[c.col])) return;
+  const def = defs.value[c.col];
+  if (!def || !isPickerType(def.type)) return;
   e.preventDefault();
   e.stopPropagation();
-  openPickerAt(c.row, c.col);
+  openPickerAt(c.row, c.col, def.type);
 };
 
 /**
  * 订阅"用户点中了某一格"（row / column 均 0-based）。
  * 信号来自 useEntrySheet 的指针判定（Univer 的 CellClicked 事件在本页收不到，原因见那边的注释）。
  * 两件事：
- *   1. 记录"最近点了哪一格"，作为双击定位的依据（院区列双击弹选择框靠它）；
+ *   1. 记录"最近点了哪一格"，作为双击定位的依据（项目 / 项目分区列双击弹选择框靠它）；
  *   2. 下拉列（select）点中即弹**原生**选项列表。该列的验证规则渲染模式是 TEXT，
  *      静态只有文本、没有常驻箭头，"聚焦才出现下拉"由此保证：点一下弹列表、选完自动收起。
  *      拖选 / 拖填充柄不会误弹：选区不是单格时 useEntrySheet 就不上报。
@@ -450,14 +488,35 @@ const registerCellClick = () => {
     lastClickCell.col = column;
     if (row <= HEADER_ROW) return;
     const def = defs.value[column];
-    if (def?.type === 'select' && def.options?.length) sheetApi.showOptionDropdown(row, column);
+    if (def && isOptionType(def.type) && def.options?.length) sheetApi.showOptionDropdown(row, column);
   });
 };
 
+/** 本次左键按下的位置：用来判定是"点击"还是"拖选"（判定口径与 useEntrySheet 一致） */
+let gridPointerStart: { x: number; y: number } | null = null;
+
 /** 每次按下先把"上一格"作废：表头上双击、拖填充柄松手都不会再带出陈旧的单元格坐标 */
-const onGridPointerDown = () => {
+const onGridPointerDown = (e: MouseEvent) => {
+  // 记录按键：顶部列头右键会整列选中，但只允许弹原生右键菜单，不能打开列设置抽屉
+  lastPointerButton = e.button;
+  gridPointerStart = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
   lastClickCell.row = -1;
   lastClickCell.col = -1;
+};
+
+/**
+ * 左键单击列头 → 打开列设置抽屉（兜底）。
+ * 只靠选区 watcher 会不稳：点同一列时选区（a1）没变，Univer 不一定再派发 selection 变化，
+ * 抽屉就打不开（"不灵敏"）。这里按"点击"重开一次，与 watcher 共用
+ * openHeaderColumnDrawer + lastHeaderCol 去重，不会连开两次。
+ * 选区在 Univer 的 click 阶段才刷新，pointerup 当下还读不到，挪到宏任务里读。
+ */
+const onGridPointerUp = (e: MouseEvent) => {
+  const start = gridPointerStart;
+  gridPointerStart = null;
+  if (!start || e.button !== 0) return;
+  if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
+  window.setTimeout(() => openHeaderColumnDrawer(sheetApi.selection.value?.a1), 0);
 };
 
 // ===================== 主题 =====================
@@ -490,7 +549,7 @@ const onKeydown = (e: KeyboardEvent) => {
   }
 };
 
-const seedData = (records: ReturnType<typeof genSampleRecords>) => {
+const seedData = (records: EntryRecord[]) => {
   sheetApi.writeRecords(defs.value, records);
   applyChrome();
   refreshAfterBulkChange();
@@ -507,15 +566,27 @@ onMounted(async () => {
   // 行 hover 高亮覆盖到最后一个有表头的列（列增删后由函数回调重新取值，不用重绑）
   sheetApi.enableRowHover(() => defs.value.length);
   registerCellClick();
+  // 表头右键「在左/右侧插入列」：网格层拦下原生插列后回调，打开新增列抽屉并带上插入位置
+  sheetApi.onInsertColumnRequest(({ index }) => openInsertColumn(index));
+  // 表头右键「删除选中列」：网格层拦下原生删列后回调；从右往左删，避免前面的列删掉后下标整体左移
+  sheetApi.onDeleteColumnRequest(({ start, count }) => {
+    for (let i = Math.min(start + count, defs.value.length) - 1; i >= start; i -= 1) {
+      const d = defs.value[i];
+      if (d) ops.removeColumn(d.field);
+    }
+  });
   // 双击选择器列：捕获阶段拦截，避免 Univer 同时进入文本编辑（见 onGridDblClick）
   containerRef.value.addEventListener('dblclick', onGridDblClick, true);
   containerRef.value.addEventListener('pointerdown', onGridPointerDown, true);
+  containerRef.value.addEventListener('pointerup', onGridPointerUp, true);
   syncTheme();
   // 站点主题切换（html.dark）时同步给 Univer
   themeObserver = new MutationObserver(syncTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
-  seedData(genSampleRecords(10));
+  // 新建填报表单默认 100 个空行：空行只占位，保存校验 / 提交时整行跳过。
+  // 不预置示例数据，也不把列设置里的默认值写进单元格。
+  seedData(Array.from({ length: DEFAULT_DATA_ROWS }, () => makeEmptyRecord(defs.value)));
   window.addEventListener('keydown', onKeydown);
 });
 
@@ -523,6 +594,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
   containerRef.value?.removeEventListener('dblclick', onGridDblClick, true);
   containerRef.value?.removeEventListener('pointerdown', onGridPointerDown, true);
+  containerRef.value?.removeEventListener('pointerup', onGridPointerUp, true);
   themeObserver?.disconnect();
   themeObserver = null;
   document.documentElement.classList.remove('univer-normal-rem');
@@ -533,11 +605,9 @@ onBeforeUnmount(() => {
 // 合并/取消合并的工具栏入口已随精简下线（Univer 原生右键菜单仍可用）；
 // 对应的 sheetApi.mergeSelection / clearAllMerges 保持在网格底座里，需要时再接回来。
 
-// 命令执行（编辑/粘贴/填充/撤销）后：刷新行数与脏行，并对"内容变过的行"做行级校验。
-// 校验口径（与用户确认过的交互）：
-//   - 一行只要有一个单元格有值，就校验整行 → 必填缺失 / 格式错 / 唯一性冲突当场红框；
-//   - 整行被清空 → 视为"还没开始填"，清掉该行红框，不报错；
-//   - 不弹任何错误面板，错误只体现在单元格边框与顶部/状态栏的「错误」计数上。
+// 命令执行（编辑/粘贴/填充/撤销）后：只刷新行数与脏行统计，不做校验。
+// 校验口径（与用户确认）：录入过程完全静默，只在「保存」时整表复核并标红
+// （useEntryOps.save → rules.validateAndMark），避免边填边报错打扰录入。
 watch(
   () => sheetApi.revision.value,
   () => {
@@ -548,17 +618,19 @@ watch(
     totalRows.value = sheetApi.dataRowCount();
     const records = sheetApi.readRecords(defs.value);
     countDirty(records);
-    const changed: number[] = [];
-    records.forEach((rec, i) => {
-      if (signatureOf(rec) !== (prevSigs[i] ?? '')) changed.push(i);
-    });
-    prevSigs = records.map(signatureOf);
-    if (changed.length) rules.revalidateRows(defs.value, changed);
     // 行数涨了（录入到空行 / 粘贴一片）→ 补刷列对齐，新行否则没有对齐。
     // 样式写入本身会再触发一次 revision，那时行数已与 formattedRows 相等，不会自激循环。
     if (totalRows.value > formattedRows) {
       sheetApi.applyColumnFormats(defs.value);
       formattedRows = totalRows.value;
+      // 筛选区范围跟着网格行数走（空表不建），行数涨了必须重建才能覆盖新行；
+      // 重建会清掉已设筛选条件，但新增行后重开筛选是常规操作。
+      sheetApi.ensureFilter();
+    }
+    // 数据验证范围受网格行数上限约束（见 applyDataValidation）：行数涨过上次覆盖范围时补下发，
+    // 否则新增行 / 粘贴出来的行没有下拉选项与数字区间。幂等，收敛后不再触发。
+    if (totalRows.value > sheetApi.validationCoverRows()) {
+      sheetApi.applyDataValidation(defs.value);
     }
   },
 );
@@ -586,7 +658,8 @@ const onRedo = () => {
  *      未通过的单元格描红框（只描边、不改底色，见 useEntryRules.markErrors）；整行为空的行跳过；
  *   2. 有错误 → 滚到第一条错误格，不打印数据（不弹面板，红框就是提示）；
  *   3. 全部通过 → 把录入数据打印到控制台，不做真实持久化。
- * 打印的是 readRecords 的原样记录：院区列是 {name,id,code} 对象，三者都能看到；
+ * 打印的是 readRecords 的原样记录（后端扁平结构）：项目 / 项目分区列是
+ * project__id / project__code / project__name（分区为 project_zone_*）三个平铺字段，其余列是 field 键；
  * 空行（所有列都为空）不参与保存，与提交流程口径一致。
  */
 const onSave = () => {
@@ -596,7 +669,7 @@ const onSave = () => {
     ElMessage.error(`有 ${errs.length} 处未通过校验，已用红框标出`);
     return;
   }
-  const records = sheetApi.readRecords(defs.value).filter((r) => !rowIsEmpty(defs.value, r));
+  const records = sheetApi.readRecords(defs.value).filter((r) => !recordIsEmpty(defs.value, r));
   console.log('[Univer 录入台] 保存数据', {
     columns: defs.value.map((d) => ({ field: d.field, label: d.label, type: d.type })),
     rows: records,

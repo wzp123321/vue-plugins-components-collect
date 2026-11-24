@@ -61,14 +61,22 @@
           <el-button :icon="Aim" size="small" :type="findVisible ? 'primary' : 'info'" plain @click="toggleFind" />
         </el-tooltip>
         <el-tooltip content="筛选 / 排序" placement="bottom">
-          <el-button :icon="Filter" size="small" :type="query.filters.value.length ? 'primary' : 'info'" plain @click="queryDrawer = true" />
+          <el-button
+            :icon="Filter"
+            size="small"
+            :type="query.filters.value.length ? 'primary' : 'info'"
+            plain
+            @click="queryDrawer = true"
+          />
         </el-tooltip>
       </div>
 
       <el-divider direction="vertical" />
 
       <el-tooltip content="保存（全量校验，mock 提交）" placement="bottom">
-        <el-button type="success" :icon="SelectIcon" size="small" :loading="submitting" @click="onSubmit">保存</el-button>
+        <el-button type="success" :icon="SelectIcon" size="small" :loading="submitting" @click="onSubmit">
+          保存
+        </el-button>
       </el-tooltip>
 
       <el-divider direction="vertical" />
@@ -81,14 +89,7 @@
     <!-- ===================== 查询 chips ===================== -->
     <div v-if="chips.length" class="vtable-sheet-bi__chips">
       <span class="vtable-sheet-bi__chips-label">查询条件</span>
-      <el-tag
-        v-for="c in chips"
-        :key="c.key"
-        :type="chipTagType(c.kind)"
-        closable
-        size="small"
-        @close="c.remove()"
-      >
+      <el-tag v-for="c in chips" :key="c.key" :type="chipTagType(c.kind)" closable size="small" @close="c.remove()">
         {{ c.label }}
       </el-tag>
       <el-button size="small" text type="primary" @click="query.clearAllQuery()">清空全部</el-button>
@@ -96,7 +97,13 @@
 
     <!-- ===================== 查找替换条 ===================== -->
     <div v-if="findVisible" class="vtable-sheet-bi__bar">
-      <el-input v-model="findText" size="small" placeholder="查找内容" class="vtable-sheet-bi__bar-input" @keyup.enter="findNext" />
+      <el-input
+        v-model="findText"
+        size="small"
+        placeholder="查找内容"
+        class="vtable-sheet-bi__bar-input"
+        @keyup.enter="findNext"
+      />
       <span class="vtable-sheet-bi__bar-count">{{ findIndexLabel }}</span>
       <el-button size="small" :icon="ArrowUp" @click="findPrev" />
       <el-button size="small" :icon="ArrowDown" @click="findNext" />
@@ -112,18 +119,46 @@
     <!-- ===================== 状态栏 ===================== -->
     <div class="vtable-sheet-bi__status bi-statusbar">
       <span class="vtable-sheet-bi__status-pos sb-item pos">{{ posLabel }}</span>
-      <span class="sb-item">行数 <b>{{ displayRows.length }}</b>/{{ records.length }}</span>
-      <span class="sb-item">改动 <b :class="{ 'c-warn': dirtyCount > 0 }">{{ dirtyCount }}</b></span>
-      <span class="sb-item">选中 <b :class="{ 'c-ok': selectedCount > 0 }">{{ selectedCount }}</b></span>
-      <span class="sb-item">错误 <b :class="{ 'c-danger': errorCount > 0 }">{{ errorCount }}</b></span>
+      <span class="sb-item">
+        行数
+        <b>{{ displayRows.length }}</b>
+        /{{ records.length }}
+      </span>
+      <span class="sb-item">
+        改动
+        <b :class="{ 'c-warn': dirtyCount > 0 }">{{ dirtyCount }}</b>
+      </span>
+      <span class="sb-item">
+        选中
+        <b :class="{ 'c-ok': selectedCount > 0 }">{{ selectedCount }}</b>
+      </span>
+      <span class="sb-item">
+        错误
+        <b :class="{ 'c-danger': errorCount > 0 }">{{ errorCount }}</b>
+      </span>
       <template v-if="selectionStats">
         <span class="sb-sep" />
         <span class="sb-item">选区：</span>
-        <span class="sb-item">计数 <b>{{ selectionStats.count }}</b></span>
-        <span class="sb-item">求和 <b>{{ selectionStats.sum }}</b></span>
-        <span class="sb-item">平均 <b>{{ selectionStats.avg }}</b></span>
-        <span class="sb-item">最大 <b>{{ selectionStats.max }}</b></span>
-        <span class="sb-item">最小 <b>{{ selectionStats.min }}</b></span>
+        <span class="sb-item">
+          计数
+          <b>{{ selectionStats.count }}</b>
+        </span>
+        <span class="sb-item">
+          求和
+          <b>{{ selectionStats.sum }}</b>
+        </span>
+        <span class="sb-item">
+          平均
+          <b>{{ selectionStats.avg }}</b>
+        </span>
+        <span class="sb-item">
+          最大
+          <b>{{ selectionStats.max }}</b>
+        </span>
+        <span class="sb-item">
+          最小
+          <b>{{ selectionStats.min }}</b>
+        </span>
       </template>
       <span class="sb-tip">
         拖右下角 ▢ 序列填充（双击填到底）· Ctrl+D 向下 / Ctrl+R 向右 · 院区列双击选择 · 列头点击配置
@@ -168,7 +203,9 @@
         <el-select v-model="queryField" size="small" placeholder="选择列" class="vtable-sheet-bi__coleselect">
           <el-option v-for="c in visibleCols" :key="c.field" :label="c.label" :value="c.field" />
         </el-select>
-        <el-button size="small" @click="query.cycleSort(queryField, true)" :disabled="!queryField">按此列排序</el-button>
+        <el-button size="small" @click="query.cycleSort(queryField, true)" :disabled="!queryField">
+          按此列排序
+        </el-button>
       </div>
 
       <template v-if="queryCol">
@@ -182,7 +219,15 @@
           </div>
         </template>
         <template v-else>
-          <el-select v-model="filterDraft.values" multiple filterable allow-create size="small" placeholder="选择或输入取值" class="vtable-sheet-bi__full">
+          <el-select
+            v-model="filterDraft.values"
+            multiple
+            filterable
+            allow-create
+            size="small"
+            placeholder="选择或输入取值"
+            class="vtable-sheet-bi__full"
+          >
             <el-option v-for="v in distinctValues" :key="v" :label="v" :value="v" />
           </el-select>
           <div class="vtable-sheet-bi__querybox">
@@ -226,7 +271,13 @@ import {
   Search,
   Select as SelectIcon,
 } from '@element-plus/icons-vue';
-import { register, themes, type ColumnsDefine, type ListTable, type ListTableConstructorOptions } from '@visactor/vtable';
+import {
+  register,
+  themes,
+  type ColumnsDefine,
+  type ListTable,
+  type ListTableConstructorOptions,
+} from '@visactor/vtable';
 import { DateInputEditor, InputEditor, ListEditor } from '@visactor/vtable-editors';
 // vtable-sheet 内部强制装载 context-menu-plugin 会再画一份右键菜单，与本页自绘的 vt-bi-menu 冲突（双弹）。
 // 提升为直接依赖，仅禁用这一个插件；其余插件（筛选/序号/自动填充/编辑键盘）保持默认。
@@ -472,7 +523,11 @@ const buildColumns = (containerWidth: number): ColumnsDefine => {
       };
     }
     if (c.type === 'date') {
-      return { ...common, fieldFormat: (record: BiRow) => renderDate(record[c.field], c.dateFormat), editor: editorOf(c) };
+      return {
+        ...common,
+        fieldFormat: (record: BiRow) => renderDate(record[c.field], c.dateFormat),
+        editor: editorOf(c),
+      };
     }
     return { ...common, editor: editorOf(c) };
   };
@@ -938,8 +993,7 @@ let builtWidth = 0;
  * 所以 VTable 的构造选项可以透传进来（键盘流 / 双击编辑 / 右键拦截 / 列宽拖拽）。
  * 唯一例外：excelOptions 会被 sheet 整体替换为 `{ fillHandle: true }`。
  */
-type BiSheetDefine = ISheetDefine &
-  Omit<ListTableConstructorOptions, keyof ISheetDefine | 'records' | 'container'>;
+type BiSheetDefine = ISheetDefine & Omit<ListTableConstructorOptions, keyof ISheetDefine | 'records' | 'container'>;
 
 const BI_SHEET_KEY = 'bi';
 
@@ -1346,7 +1400,12 @@ const computeFind = () => {
   const hits: FindHit[] = [];
   displayRows.value.forEach((row, ri) => {
     colFields.value.forEach((field, ci) => {
-      if (!isMetaField(field) && String(row[field] ?? '').toLowerCase().includes(kw)) {
+      if (
+        !isMetaField(field) &&
+        String(row[field] ?? '')
+          .toLowerCase()
+          .includes(kw)
+      ) {
         hits.push({ row: ri, col: ci, field });
       }
     });
@@ -1597,7 +1656,7 @@ const onSubmit = () => {
     });
     records.value = records.value.slice();
     tickDep();
-    console.log('[mock] 保存数据', records.value);
+    console.log('[mock] 保存数据', records.value, JSON.stringify(records.value));
     ElMessage.success('保存成功');
   }, 400);
 };

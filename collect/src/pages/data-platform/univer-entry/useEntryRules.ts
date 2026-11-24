@@ -12,7 +12,8 @@
 //
 // 关键约定：
 //   - **行级口径**：一行只要有一个单元格有值，就校验整行；整行为空（还没开始填）一律不算错。
-//     录入时按"变动的行"增量校验（revalidateRows），保存时按整表复核（validateAndMark），两者同一套规则；
+//     **只在保存时整表复核并标红（validateAndMark）**，录入过程不校验、不标红；
+//     revalidateRows（行级增量）保留备用，页面已不再在录入时调用；
 //   - 空值一律跳过非必填规则（没填不该报"格式错"，只该由 required 报"必填"）；
 //   - 唯一性校验需要全列计数：一次校验只建一次索引并复用，避免 O(n²)；
 //   - 错误标记用「红框 + 淡红底 + 红字」：只描边在 Univer 里会被当前选区框盖掉（见 ERR_FILL 注释），
@@ -25,14 +26,18 @@ import {
   DATE_PATTERN,
   displayTextOf,
   isBlank,
+  isOptionType,
+  isPickerType,
   percentNumber,
-  rowIsEmpty,
+  recordIsEmpty,
+  recordValueOf,
   sigValueOf,
   type ColDef,
   type CrossRule,
   type EntryRecord,
 } from './schema';
 import type { EntrySheet } from './useEntrySheet';
+import { PICKER_META, pickerPlain } from './project-data';
 
 /** 一条校验错误 */
 export interface CellError {
@@ -131,8 +136,8 @@ export const useEntryRules = (sheetApi: EntrySheet) => {
       if (!d.rules?.unique) return;
       const m = new Map<string, number>();
       records.forEach((rec) => {
-        const v = rec[d.field];
-        // 院区值是对象，String(v) 会退化成 [object Object]，唯一性计数全串到同一格
+        const v = recordValueOf(d, rec);
+        // 项目 / 分区值是三个平铺字段组装的对象，按签名计数，避免不同项目串到同一格
         if (!isBlank(v)) {
           const k = sigValueOf(v);
           m.set(k, (m.get(k) ?? 0) + 1);
@@ -146,14 +151,19 @@ export const useEntryRules = (sheetApi: EntrySheet) => {
   /** 单行逐列校验（纯计算，不碰网格） */
   const checkRow = (defs: ColDef[], rec: EntryRecord, dataIndex: number, dupMaps: DupMaps): CellError[] => {
     const list: CellError[] = [];
-    const rowLabel = defs[0] ? displayTextOf(defs[0], rec[defs[0].field]) : '';
+    const rowLabel = defs[0] ? displayTextOf(defs[0], recordValueOf(defs[0], rec)) : '';
     defs.forEach((d, colIndex) => {
-      const value = rec[d.field];
+      const value = recordValueOf(d, rec);
       let msg = '';
       if (d.required && isBlank(value)) msg = `${d.label}必填`;
-      else if (!isBlank(value) && d.type === 'region') {
-        // 院区值由选择弹框产生，只做「整列唯一」；长度/正则/跨列比较是文本规则，不适用
-        if (d.rules?.unique) {
+      else if (!isBlank(value) && isPickerType(d.type)) {
+        // 项目 / 项目分区：只要选了值，id / code / name 三个字段必须齐全，
+        // 缺任何一个都说明不是通过弹框选的（例如手敲了一个列表外的名称），按非法值报错
+        const meta = PICKER_META[d.type];
+        const plain = pickerPlain(value);
+        if (!plain[meta.idKey] || !plain[meta.codeKey] || !plain[meta.nameKey]) {
+          msg = `${d.label}请从弹出的列表中选择`;
+        } else if (d.rules?.unique) {
           const hit = dupMaps.get(d.field)?.get(sigValueOf(value)) ?? 0;
           if (hit > 1) msg = `${d.label}「${displayTextOf(d, value)}」重复`;
         }
@@ -173,7 +183,7 @@ export const useEntryRules = (sheetApi: EntrySheet) => {
           else if (d.rules?.max !== undefined && n > d.rules.max) msg = `${d.label}不能大于 ${d.rules.max}%`;
         }
         if (!msg && d.type === 'date' && !DATE_PATTERN.test(String(value))) msg = `${d.label}格式应为 YYYY-MM-DD`;
-        if (!msg && d.type === 'select' && d.options?.length && !d.options.includes(String(value))) {
+        if (!msg && isOptionType(d.type) && d.options?.length && !d.options.includes(String(value))) {
           msg = `${d.label}「${String(value)}」不在可选项中`;
         }
         const s = String(value);
@@ -247,7 +257,7 @@ export const useEntryRules = (sheetApi: EntrySheet) => {
     const dupMaps = buildDupMaps(defs, records);
     const list: CellError[] = [];
     records.forEach((rec, dataIndex) => {
-      if (rowIsEmpty(defs, rec)) return;
+      if (recordIsEmpty(defs, rec)) return;
       list.push(...checkRow(defs, rec, dataIndex, dupMaps));
     });
     errors.value = list;
@@ -280,7 +290,7 @@ export const useEntryRules = (sheetApi: EntrySheet) => {
     const next: CellError[] = [];
     dataIndexes.forEach((i) => {
       const rec = records[i];
-      if (!rec || rowIsEmpty(defs, rec)) return;
+      if (!rec || recordIsEmpty(defs, rec)) return;
       next.push(...checkRow(defs, rec, i, dupMaps));
     });
     // 这些行的旧错误作废，其它行保持不动

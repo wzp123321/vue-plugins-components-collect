@@ -159,6 +159,10 @@ export interface USheet {
   getRange(a1: string): URange;
   getRange(range: UIRange): URange;
   getLastRow(): number;
+  /** 网格行数上限（本页初始为表头 + 100 个数据行，随写入扩容 / 删行收缩） */
+  getMaxRows(): number;
+  /** 调整网格行数上限（写入前按数据量扩容；本页不缩容，删行由原生 RemoveRowMutation 收缩） */
+  setRowCount(rowCount: number): USheet;
   getActiveCell(): URange | null;
   setColumnWidth(column: number, width: number): void;
   /** 行高（px）：表头行比数据行高一档 */

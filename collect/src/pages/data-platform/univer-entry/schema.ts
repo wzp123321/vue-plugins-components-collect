@@ -34,8 +34,6 @@ import {
   percentNumber,
   renderDate,
   round2,
-  rowIsEmpty,
-  rowSignature,
   sigValueOf,
   tsName,
   type BiColLike,
@@ -45,6 +43,7 @@ import {
   type CrossRule,
 } from '@/utils/bi-entry';
 import { findRegionByName, isRegionValue } from './region-data';
+import { PICKER_META, findPickerLeafByName, isPickerValue, pickerNameOf, pickerPlain } from './project-data';
 
 export type { ColRule, ColType, CrossKind, CrossRule };
 export {
@@ -63,8 +62,6 @@ export {
   percentNumber,
   renderDate,
   round2,
-  rowIsEmpty,
-  rowSignature,
   sigValueOf,
   tsName,
 };
@@ -86,6 +83,8 @@ export type EntryRecord = Record<string, unknown>;
 
 /** 表头所在网格行（0-based），数据从下一行开始 */
 export const HEADER_ROW = 0;
+/** 新建表单的默认数据行数：空行只占位，校验 / 提交时跳过 */
+export const DEFAULT_DATA_ROWS = 100;
 /**
  * 表头底色：**恒为亮色值**。Univer 的暗色是反色实现的（CanvasColorService 按 darkMode 反转），
  * 表头底色写进单元格后同样参与反转，所以暗黑下不要另写深色，否则会被翻成亮色、表头反而发白。
@@ -97,7 +96,7 @@ export const toSheetRow = (dataIndex: number): number => dataIndex + HEADER_ROW 
 /** 网格行号 → 数据行下标（表头行返回 -1） */
 export const toDataIndex = (sheetRow: number): number => sheetRow - HEADER_ROW - 1;
 
-export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区', percent: '百分比' };
+export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区', percent: '百分比', project: '项目', projectZone: '项目分区' };
 
 /** 网格最大行数（建表时一次性给足，避免边录边扩行触发重排） */
 export const SHEET_ROW_COUNT = 20000;
@@ -126,33 +125,85 @@ export const CITIES = ['北京', '上海', '广州', '深圳', '杭州', '成都
 /** 日期列存储口径：一律 YYYY-MM-DD（显示与校验都以此为准） */
 export const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+/** 列类型分组：「带选项」类型只有普通下拉（走单元格内下拉、按选项校验） */
+export const isOptionType = (type: ColType): boolean => type === 'select';
+
+/** 列类型分组：「弹框选择」类型（项目 / 项目分区，点单元格弹树选择框） */
+export const isPickerType = (type: ColType): type is 'project' | 'projectZone' =>
+  type === 'project' || type === 'projectZone';
+
+// ===================== 记录 ↔ 列：扁平行结构读写 =====================
+/*
+ * 提交 / 导入 / readRecords 出口的行是**后端扁平结构**：
+ *   { col_1, col_2, col_3, project__id, project__code, project__name,
+ *     project_zone_id, project_zone_code, project_zone_name }
+ * 项目 / 项目分区列在列定义里的 field 只是「列标识」（project_id / project_zone_id），
+ * 不直接对应行上的键 —— 它们的值由三个平铺字段组成，必须走下面这组助手，
+ * 不能再用 row[d.field] 直接取（否则整列恒为空，判空 / 去重 / 导出全部失真）。
+ */
+/** 从扁平行取某一列的业务值：项目 / 分区还原成 { 业务字段 } 对象，其余直接取 field */
+export const recordValueOf = (d: ColDef, rec: EntryRecord): unknown => {
+  if (isPickerType(d.type)) {
+    const meta = PICKER_META[d.type];
+    const id = rec[meta.idKey] ?? '';
+    const code = rec[meta.codeKey] ?? '';
+    const name = rec[meta.nameKey] ?? '';
+    if (isBlank(id) && isBlank(code) && isBlank(name)) return '';
+    return { [meta.idKey]: String(id), [meta.codeKey]: String(code), [meta.nameKey]: String(name) };
+  }
+  return rec[d.field];
+};
+
+/** 把某一列的业务值写进扁平行：项目 / 分区平铺成三个业务字段，其余写 field */
+export const setRecordValue = (rec: EntryRecord, d: ColDef, value: unknown): void => {
+  if (isPickerType(d.type)) {
+    const meta = PICKER_META[d.type];
+    const plain = pickerPlain(value);
+    const name = plain[meta.nameKey] ?? (typeof value === 'string' ? String(value).trim() : '');
+    rec[meta.idKey] = plain[meta.idKey] ?? '';
+    rec[meta.codeKey] = plain[meta.codeKey] ?? '';
+    rec[meta.nameKey] = name;
+    return;
+  }
+  rec[d.field] = value;
+};
+
+/** 从扁平行里删掉某一列（删列用）：项目 / 分区要删三个业务字段 */
+export const removeRecordValue = (rec: EntryRecord, d: ColDef): void => {
+  if (isPickerType(d.type)) {
+    const meta = PICKER_META[d.type];
+    delete rec[meta.idKey];
+    delete rec[meta.codeKey];
+    delete rec[meta.nameKey];
+    return;
+  }
+  delete rec[d.field];
+};
+
+/** 整行是否全空（按列定义走 recordValueOf，项目 / 分区看三个平铺字段） */
+export const recordIsEmpty = (defs: ColDef[], rec: EntryRecord): boolean =>
+  defs.every((d) => isBlank(recordValueOf(d, rec)));
+
+/** 行签名（去重 / 脏行比对用；项目 / 分区按三个业务字段参与） */
+export const recordSignature = (defs: ColDef[], rec: EntryRecord): string =>
+  defs.map((d) => sigValueOf(recordValueOf(d, rec))).join('\u0001');
+
 /** 按列结构造一条空记录 */
 export const makeEmptyRecord = (defs: ColDef[]): EntryRecord => {
   const rec: EntryRecord = {};
   defs.forEach((d) => {
-    rec[d.field] = emptyValueFor(d);
+    setRecordValue(rec, d, emptyValueFor(d));
   });
   return rec;
 };
 
-/** 默认列结构（员工主数据，覆盖四种列类型 + 必填 + 唯一 + 正则 + 跨列规则） */
+/** 默认列结构：项目 / 项目分区 两个内置类型列 + 三个普通文本列，全部非必填 */
 export const DEFAULT_COLS: ColDef[] = [
-  { field: 'name', label: '姓名', type: 'text', required: true, width: 120, visible: true, rules: { minLen: 2, maxLen: 12 } },
-  { field: 'age', label: '年龄', type: 'number', required: true, width: 90, visible: true, rules: { min: 18, max: 65 } },
-  { field: 'completion', label: '完成率', type: 'percent', width: 100, visible: true },
-  { field: 'department', label: '部门', type: 'select', options: DEPARTMENTS, required: true, width: 110, visible: true },
-  {
-    field: 'joinDate',
-    label: '入职日期',
-    type: 'date',
-    required: true,
-    width: 130,
-    visible: true,
-    cross: [{ kind: 'lte', other: 'leaveDate', msg: '入职日期不能晚于离职日期' }],
-  },
-  { field: 'leaveDate', label: '离职日期', type: 'date', width: 130, visible: true },
-  { field: 'status', label: '状态', type: 'select', options: STATUSES, required: true, width: 100, visible: true },
-  { field: 'remark', label: '备注', type: 'text', width: 160, visible: true },
+  { field: 'project_id', label: '项目', type: 'project', width: 160, visible: true },
+  { field: 'project_zone_id', label: '项目分区', type: 'projectZone', width: 160, visible: true },
+  { field: 'col_1', label: '列1', type: 'text', width: 120, visible: true },
+  { field: 'col_2', label: '列2', type: 'text', width: 120, visible: true },
+  { field: 'col_3', label: '列3', type: 'text', width: 120, visible: true },
 ];
 
 /**
@@ -183,7 +234,7 @@ export const genSampleRecords = (n: number, defs: ColDef[] = DEFAULT_COLS): Entr
     };
     const rec = makeEmptyRecord(defs);
     defs.forEach((d) => {
-      rec[d.field] = d.field in raw ? raw[d.field] : emptyValueFor(d);
+      setRecordValue(rec, d, d.field in raw ? raw[d.field] : emptyValueFor(d));
     });
     list[i] = rec;
   }
@@ -221,9 +272,10 @@ export const regionNameOf = (v: unknown): string => {
   return isBlank(v) ? '' : String(v);
 };
 
-/** 按列类型取展示文本（院区取 name，其余原样转字符串） */
+/** 按列类型取展示文本（院区 / 项目 / 项目分区取名称，其余原样转字符串） */
 export const displayTextOf = (d: { type: ColType }, v: unknown): string => {
   if (d.type === 'region') return regionNameOf(v);
+  if (isPickerType(d.type)) return pickerNameOf(d.type, v);
   return isBlank(v) ? '' : String(v);
 };
 
@@ -279,6 +331,12 @@ export const toCellValue = (d: ColDef, v: unknown): CellWriteValue => {
       custom: { name: region.name, id: region.id, code: region.code },
     };
   }
+  if (isPickerType(d.type)) {
+    // 业务侧可能传结构化值对象，也可能传名称（导入 / 批量填充按名称反查）
+    const picked = isPickerValue(d.type, v) ? v : findPickerLeafByName(d.type, v);
+    if (!picked) return { v: '', custom: null };
+    return { v: pickerNameOf(d.type, picked), custom: pickerPlain(picked) };
+  }
   return isBlank(v) ? '' : String(v);
 };
 
@@ -313,6 +371,24 @@ export const fromCellValue = (d: ColDef, v: unknown, display?: string): unknown 
     }
     const hit = findRegionByName(source);
     return hit ? { ...hit } : '';
+  }
+  if (isPickerType(d.type)) {
+    // 三种入参都要吃：网格原始 ICellData、业务侧结构化值、导入/批量填充的名称
+    const custom = cell?.custom;
+    const nameKey = PICKER_META[d.type].nameKey;
+    const shown = String(raw ?? '').trim();
+    // 只有 custom 里的名称与格子显示文字一致时才认 custom：
+    // 用户选中后又手工改字，custom 还是旧项目，直接取它会「显示新名字、存旧 id/code」
+    const customName = isPickerValue(d.type, custom) ? pickerPlain(custom)[nameKey] ?? '' : '';
+    const source = customName && customName === shown ? custom : raw;
+    if (isPickerValue(d.type, source)) {
+      return pickerPlain(source);
+    }
+    const hit = findPickerLeafByName(d.type, source);
+    if (hit) return pickerPlain(hit);
+    // 反查不到（用户在格子里手敲了列表里没有的名称）：保留原文交给校验报错，
+    // 不能直接返回 '' —— 那等于把用户输入静默清空，还过掉了必填/完整性校验
+    return shown ? { [nameKey]: shown } : '';
   }
   if (d.type === 'date') {
     if (isBlank(raw)) return '';

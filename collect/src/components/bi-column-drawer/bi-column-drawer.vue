@@ -41,6 +41,10 @@
           <el-form-item label="列名">
             <el-input v-model="draft.label" maxlength="20" placeholder="表头显示的列名，如 姓名" />
           </el-form-item>
+          <el-form-item v-if="caps.field" label="物理字段名">
+            <el-input v-model="draft.fieldName" maxlength="40" placeholder="后端字段名，如 col_4" />
+            <p class="bcd-note">提交 / 导出用它作为数据键，全表唯一；留空按 col_N 自动生成。</p>
+          </el-form-item>
           <el-form-item label="数据类型">
             <el-radio-group v-model="draft.type" class="bcd-types" :style="{ '--bcd-type-cols': visibleTypes.length }">
               <el-radio-button v-for="t in visibleTypes" :key="t.value" :value="t.value">
@@ -57,7 +61,7 @@
             <em class="bcd-sec__hint">{{ typeHint }}</em>
           </h4>
 
-          <template v-if="draft.type === 'select'">
+          <template v-if="showOptions">
             <el-form-item label="下拉选项">
               <div class="bcd-list">
                 <div v-for="(_, i) in draft.options" :key="i" class="bcd-list__row">
@@ -66,7 +70,7 @@
                   <el-button
                     class="bcd-iconbtn"
                     text
-                    :disabled="draft.options.length <= 1"
+                    :disabled="draft.type === 'select' && draft.options.length <= 1"
                     title="删除该选项"
                     @click="removeOption(i)"
                   >
@@ -108,8 +112,8 @@
           </template>
         </section>
 
-        <!-- ===== 校验规则 ===== -->
-        <section class="bcd-sec">
+        <!-- ===== 校验规则（caps.rules 关闭时整段不渲染） ===== -->
+        <section v-if="caps.rules !== false" class="bcd-sec">
           <h4 class="bcd-sec__hd">校验规则</h4>
           <el-form-item v-if="draft.type === 'text'" label="长度限制">
             <div class="bcd-range">
@@ -132,8 +136,8 @@
           </el-form-item>
         </section>
 
-        <!-- ===== 跨列规则 ===== -->
-        <section class="bcd-sec">
+        <!-- ===== 跨列规则（caps.cross 关闭时整段不渲染） ===== -->
+        <section v-if="caps.cross !== false" class="bcd-sec">
           <h4 class="bcd-sec__hd">
             <span>跨列规则</span>
             <em v-if="draft.cross.length" class="bcd-sec__hint">{{ draft.cross.length }} 条</em>
@@ -179,9 +183,9 @@
         <section class="bcd-sec">
           <h4 class="bcd-sec__hd">显示与视图</h4>
           <el-form-item label="列状态">
-            <div class="bcd-flags" :style="{ '--bcd-flag-cols': caps.frozen ? 3 : 2 }">
+            <div class="bcd-flags" :style="{ '--bcd-flag-cols': flagCols }">
               <el-checkbox v-model="draft.required" class="bcd-flag">必填</el-checkbox>
-              <el-checkbox v-model="draft.visible" class="bcd-flag">显示</el-checkbox>
+              <el-checkbox v-if="caps.visible !== false" v-model="draft.visible" class="bcd-flag">显示</el-checkbox>
               <el-checkbox v-if="caps.frozen" v-model="draft.frozen" class="bcd-flag">冻结</el-checkbox>
             </div>
           </el-form-item>
@@ -197,8 +201,8 @@
         </section>
       </el-form>
 
-      <!-- ===== 删除（新增模式还没有这列） ===== -->
-      <section v-if="!isAddMode" class="bcd-danger">
+      <!-- ===== 删除（新增模式还没有这列；caps.remove 关闭时不渲染） ===== -->
+      <section v-if="!isAddMode && caps.remove !== false" class="bcd-danger">
         <div class="bcd-danger__txt">
           <p class="bcd-danger__title">删除该列</p>
           <p class="bcd-danger__desc">列定义与已录入数据一起移除，不可撤销。</p>
@@ -223,7 +227,7 @@ import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Close } from '@element-plus/icons-vue';
 import { compactRules, DEFAULT_DATE_FORMAT, type BiColLike, type ColType, type CrossKind } from '@/utils/bi-entry';
-import type { ColumnCaps, ColumnDraft, DraftState } from './types';
+import type { ColumnAddDraft, ColumnCaps, ColumnEditDraft, DraftState } from './types';
 
 defineOptions({ name: 'BiColumnDrawer' });
 
@@ -237,16 +241,18 @@ const props = defineProps<{
   caps?: ColumnCaps;
   /** 同表其它列：跨列规则的参照列候选 */
   siblings?: BiColLike[];
+  /** 新增模式下预填的物理字段名（由引擎按 col_N 递增规则给出；不传则留空，确认时由引擎生成） */
+  nextField?: string;
 }>();
 
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void;
-  (e: 'confirm', draft: ColumnDraft): void;
+  (e: 'confirm', draft: ColumnEditDraft): void;
   (e: 'remove'): void;
-  (e: 'add', draft: Omit<ColumnDraft, 'field'>): void;
+  (e: 'add', draft: ColumnAddDraft): void;
 }>();
 
-/** 列类型：这是产品口径，不跟随各引擎的类型枚举命名（percent 目前仅 Univer 支持） */
+/** 列类型：这是产品口径，不跟随各引擎的类型枚举命名（percent / 项目 / 项目分区 目前仅 Univer 支持） */
 const TYPES: { value: ColType; label: string }[] = [
   { value: 'text', label: '文本' },
   { value: 'number', label: '数字' },
@@ -254,6 +260,8 @@ const TYPES: { value: ColType; label: string }[] = [
   { value: 'date', label: '日期' },
   { value: 'region', label: '院区' },
   { value: 'percent', label: '百分比' },
+  { value: 'project', label: '项目' },
+  { value: 'projectZone', label: '项目分区' },
 ];
 
 /** 日期格式预设：存储恒为 YYYY-MM-DD，这里只决定展示与编辑框呈现 */
@@ -269,6 +277,7 @@ const CROSS_KINDS: { value: CrossKind; label: string }[] = [
 
 const draft = reactive<DraftState>({
   field: '',
+  fieldName: '',
   label: '',
   type: 'text',
   required: false,
@@ -280,9 +289,24 @@ const draft = reactive<DraftState>({
 });
 
 const caps = computed<ColumnCaps>(() => props.caps ?? {});
-/** 当前引擎可用的类型：percent 只有 caps.percent 打开才出现（另两套未实现，不能给假选项） */
-const visibleTypes = computed(() => TYPES.filter((t) => t.value !== 'percent' || caps.value.percent));
+/** 带选项的类型：只有普通下拉（项目 / 项目分区是弹框选择，不配选项） */
+const optionTypeOf = (t: ColType) => t === 'select';
+/** 当前引擎可用的类型：percent / project 系列 / region 只有对应 caps 打开才出现（未实现的引擎不能给假选项） */
+const visibleTypes = computed(() =>
+  TYPES.filter((t) => {
+    if (t.value === 'percent') return !!caps.value.percent;
+    if (t.value === 'project' || t.value === 'projectZone') return !!caps.value.project;
+    // region 默认开放（vxe / vtable 一直在用），只有显式 region:false 才隐藏（Univer 已移除院区）
+    if (t.value === 'region') return caps.value.region !== false;
+    return true;
+  }),
+);
+/** 本列是否要展示「选项列表」编辑区 */
+const showOptions = computed(() => optionTypeOf(draft.type));
 const otherColumns = computed(() => (props.siblings ?? []).filter((s) => s.field !== draft.field));
+
+/** 列状态卡的列数：冻结 / 显示随时可能被 caps 收掉，留白要靠它撑 */
+const flagCols = computed(() => [true, caps.value.visible !== false, !!caps.value.frozen].filter(Boolean).length);
 
 /** 新增模式由 add 显式指定：column 为空还可能是「列已被删除」，两者不能混为一谈 */
 const isAddMode = computed(() => !!props.add);
@@ -310,6 +334,10 @@ const typeHint = computed(() => {
       return '按格式显示与校验';
     case 'region':
       return '双击弹院区选择';
+    case 'project':
+      return '双击弹项目选择';
+    case 'projectZone':
+      return '双击弹项目分区选择';
     default:
       return '';
   }
@@ -318,6 +346,7 @@ const typeHint = computed(() => {
 /** 打开（或换了一列）时把真实定义拷进草稿：数组/对象深拷一层，避免编辑过程中污染表格 */
 const fillFrom = (col: BiColLike) => {
   draft.field = col.field;
+  draft.fieldName = col.field;
   draft.label = col.label;
   draft.type = col.type;
   draft.required = !!col.required;
@@ -334,6 +363,7 @@ const fillFrom = (col: BiColLike) => {
 /** 新增模式：把草稿重置为空白列定义（不污染任何现有列） */
 const resetForAdd = () => {
   draft.field = '';
+  draft.fieldName = props.nextField ?? '';
   draft.label = '';
   draft.type = 'text';
   draft.required = false;
@@ -412,6 +442,29 @@ const addCross = () => draft.cross.push({ kind: 'gte', other: '', msg: '' });
 // ===================== 提交 =====================
 const close = () => emit('update:visible', false);
 
+/** 物理字段名格式：字母 / 下划线开头，只含字母数字下划线（与后端列键约定一致） */
+const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * 解析物理字段名：未开放该能力时恒为原 field；开放时做格式与唯一性校验。
+ * 返回空串表示新增模式下留空（由引擎生成 col_N），返回 null 表示校验不通过、本次不提交。
+ */
+const resolveFieldName = (): string | null => {
+  if (!caps.value.field) return draft.field;
+  const name = draft.fieldName.trim();
+  if (!name) return isAddMode.value ? '' : draft.field;
+  if (!FIELD_NAME_PATTERN.test(name)) {
+    ElMessage.warning('物理字段名需以字母或下划线开头，只能包含字母、数字、下划线');
+    return null;
+  }
+  const duplicated = (props.siblings ?? []).some((s) => s.field === name && s.field !== draft.field);
+  if (duplicated) {
+    ElMessage.warning(`物理字段名「${name}」已存在`);
+    return null;
+  }
+  return name;
+};
+
 /**
  * 保存：校验 → 裁剪 → 交出草稿 → 关抽屉。
  * 只在这里做「形不形成一次合法列定义」的判定，业务侧（是否重校 / 是否入撤销栈）由各引擎自己负责。
@@ -422,7 +475,8 @@ const confirm = () => {
     ElMessage.warning('请输入列名');
     return;
   }
-  const options = draft.type === 'select'
+  // 只有普通下拉落 options（项目 / 项目分区由弹框选树，不配选项）
+  const options = optionTypeOf(draft.type)
     ? draft.options.map((o) => o.trim()).filter(Boolean)
     : undefined;
   if (draft.type === 'select' && !options?.length) {
@@ -442,10 +496,13 @@ const confirm = () => {
     rules: compactRules(draft.rules),
     cross: draft.cross.filter((c) => c.other).map((c) => ({ ...c, msg: c.msg?.trim() || undefined })),
   };
+  const fieldName = resolveFieldName();
+  if (fieldName === null) return;
   if (isAddMode.value) {
-    emit('add', payload);
+    // 物理字段名留空 = 交给引擎按 col_N 递增生成
+    emit('add', { ...payload, field: fieldName || undefined });
   } else {
-    emit('confirm', { ...payload, field: draft.field });
+    emit('confirm', { ...payload, field: fieldName || draft.field, originalField: draft.field });
   }
   close();
 };

@@ -14,8 +14,12 @@
  *   - 数字列的空值是 null，其余列是空串。
  */
 
-/** 列类型：决定单元格显示与编辑器。三套对齐（vxe 侧尚未实现 percent，仅 Univer 开放） */
-export type ColType = 'text' | 'number' | 'select' | 'date' | 'region' | 'percent';
+/**
+ * 列类型：决定单元格显示与编辑器。三套对齐（vxe 侧尚未实现 percent，仅 Univer 开放）。
+ * project / projectZone 是「项目 / 项目分区」内置类型：单元格存名称，同时带 id / code 业务字段；
+ * 目前仅在 Univer 录入台的列设置里开放。
+ */
+export type ColType = 'text' | 'number' | 'select' | 'date' | 'region' | 'percent' | 'project' | 'projectZone';
 
 /** 单列校验规则（声明式）。空值一律跳过，必填由 required 单独判定 */
 export interface ColRule {
