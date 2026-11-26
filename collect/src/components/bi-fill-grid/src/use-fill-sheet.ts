@@ -51,15 +51,18 @@ import {
   fromCellValue,
   isOptionType,
   isPickerType,
+  isRawCellData,
   normalizePercentInput,
   optionNames,
+  pickerCellValue,
+  pickerValueFromCell,
   recordValueOf,
   setRecordValue,
   toCellValue,
   type ColDef,
   type EntryRecord,
 } from './schema';
-import { findPickerLeafByName, isPickerValue, pickerNameOf, pickerPlain, type PickerType, type PickerValue } from './project-data';
+import { isPickerValue, type PickerType, type PickerValue } from './project-data';
 import type { UApi, UIRange, USheet, UWorkbook } from './univer-types';
 
 /**
@@ -389,14 +392,14 @@ export const useFillSheet = () => {
    *
    * ⚠️ 不能直接放行 Univer 原生的插入列命令：原生插列只改网格列，`defs` 不变，
    *    表头 / 列宽 / 数据验证 / 导出与网格列随即全部错位。这里拦下命令，改由页面走
-   *    「新增列 → 在 defs 指定下标插入」这条业务链路（见 useEntryOps.insertColumnAt）。
+   *    「新增列 → 在 defs 指定下标插入」这条业务链路（见 use-fill-ops.ts 的 insertColumnAt）。
    */
   let columnInsertCb: ((params: { index: number }) => void) | null = null;
   /**
    * "表头右键要删除列"的订阅者（页面用它走业务链路删列，同步 defs）。
    *
    * ⚠️ 同插入列：原生删列只删网格列，`defs` 不变，表头 / 列宽 / 验证 / 导出会集体错位，
-   *    所以拦下命令交给页面（useEntryOps.removeColumn）。
+   *    所以拦下命令交回组件业务链路（use-fill-ops.ts 的 removeColumn）。
    */
   let columnDeleteCb: ((params: { start: number; count: number }) => void) | null = null;
   /** 插入行：原生命令照常执行，执行前回调通知组件同步 rowId（返回 true 表示拦截命令） */
@@ -674,7 +677,7 @@ export const useFillSheet = () => {
       return true;
     });
     /*
-     * 表头「删除选中列」：同样拦下原生删列，交回业务链路删 defs（见 useEntryOps.removeColumn）。
+     * 表头「删除选中列」：同样拦下原生删列，交回业务链路删 defs（见 use-fill-ops.ts 的 removeColumn）。
      * 没有订阅者时不拦截，保持原生行为。
      */
     guardCommand(commandService, REMOVE_COL_CONFIRM_COMMAND_ID, () => {
@@ -771,9 +774,6 @@ export const useFillSheet = () => {
   /** 当前数据行数（不含表头） */
   const dataRowCount = (): number => Math.max(0, lastRow() - HEADER_ROW);
 
-  /** 当前网格行数上限（表头 + 默认 100 个数据行，随写入/删行变化）。整列选择的范围以它为准 */
-  const getRowCount = (): number => sheet.value?.getMaxRows() ?? 0;
-
   /**
    * 读整表：表头行跳过，按列定义把原始单元格矩阵还原成记录数组。
    * ⚠️ 用 getCellDatas() 而不是 getValues()：后者只返回 cell.v，院区列存在
@@ -796,11 +796,7 @@ export const useFillSheet = () => {
      * 凭空判出一堆格式错误（实测 setData 覆盖旧数据后 100 行冒出 388 条错误）。
      * 这里统一把「没有 v / custom 的对象」按无值处理，与 isRawCellData 的判别口径保持一致。
      */
-    const cellOf = (cell: unknown): unknown => {
-      if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return cell;
-      const raw = cell as Record<string, unknown>;
-      return 'v' in raw || 'custom' in raw ? cell : undefined;
-    };
+    const cellOf = (cell: unknown): unknown => (isRawCellData(cell) ? cell : undefined);
     return matrix.map((row, r) =>
       defs.reduce<EntryRecord>((rec, d, i) => {
         // 项目 / 项目分区：扁平化成 project__id / project__code / project__name 三个字段，
@@ -867,11 +863,8 @@ export const useFillSheet = () => {
   /** 读某个「弹框选择」单元格的当前值（项目 / 项目分区）：优先取 custom，手工输入导致 custom 丢失时按名称反查 */
   const getPickerValue = (row: number, col: number, type: PickerType): PickerValue | null => {
     const cell = sheet.value?.getRange(row, col).getCellDatas()[0]?.[0] ?? null;
-    const custom = cell?.custom;
-    if (isPickerValue(type, custom)) {
-      return pickerPlain(custom) as unknown as PickerValue;
-    }
-    return findPickerLeafByName(type, cell?.v);
+    const value = pickerValueFromCell(type, cell);
+    return isPickerValue(type, value) ? (value as unknown as PickerValue) : null;
   };
 
   /**
@@ -881,11 +874,7 @@ export const useFillSheet = () => {
   const setPickerCell = (row: number, col: number, type: PickerType, value: PickerValue | null) => {
     const ws = sheet.value;
     if (!ws) return;
-    ws.getRange(row, col).setValue(
-      value
-        ? { v: pickerNameOf(type, value), custom: pickerPlain(value) }
-        : { v: '', custom: null },
-    );
+    ws.getRange(row, col).setValue(value ? pickerCellValue(type, value) : { v: '', custom: null });
   };
 
   /**
@@ -931,7 +920,7 @@ export const useFillSheet = () => {
      * ⚠️ 范围上界必须跟着网格行数走：按 SHEET_ROW_COUNT 建会抛
      *    "Range is out of bounds"（createFilter 会校验 range 是否落在网格行/列内）。
      *    空表连 createFilter 的最小范围（endRow > startRow）都不满足，直接不建，
-     *    等第一次新增行后由页面在 revision 里调用本函数补建。
+     *    数据 / 列变化后由组件 applyChrome 统一重下发。
      */
     const rowCount = Math.max(HEADER_ROW + 1, ws.getMaxRows());
     const existing = ws.getFilter();
@@ -1075,7 +1064,7 @@ export const useFillSheet = () => {
    *      页面上的「行数 / 改动」跟着虚高，行级校验还会把空行当数据去校验（实测刷 201 行 →
    *      状态栏显示行数 201、错误 1005）。这点与 applyDataValidation 不同：数据验证存在规则层，
    *      不建单元格，所以它能给 500 行余量，这里不能；
-   *   2. 行数增长后要补刷（新行没有格式），由页面在 revision 里比对行数触发，见 univer-entry.vue；
+   *   2. 行数增长后要补刷（新行没有格式），由数据 / 列变化后的 applyChrome 重下发；
    *   3. 列类型变了必须重下发，所以每一列都显式复位字色，不假设"上次已经设过"——
    *      否则从旧版本带分色的列定义升级上来时，旧字色会残留。
    *
@@ -1117,9 +1106,6 @@ export const useFillSheet = () => {
     });
   };
 
-  /** 最近一次数据验证实际覆盖的数据行数（网格行数不足时小于"数据行 + 余量"） */
-  let validatedCover = 0;
-
   /**
    * 下发数据验证。列类型只有两种会挂规则：
    *   - number 且配了 min/max → 数字区间（规则本身不画任何角标，不干扰录入）；
@@ -1130,7 +1116,7 @@ export const useFillSheet = () => {
    *     平时单元格与普通文本格一模一样；聚焦（点中）时由页面调 showOptionDropdown()
    *     主动弹出原生选项列表，选完自动收起。
    *   - showErrorMessage 置 false：非法值照常写入、不弹 Univer 自己的错误框，
-   *     红框仍由行级校验（useEntryRules）统一负责，避免两套校验口径打架。
+   *     红框仍由行级校验（use-fill-rules.ts）统一负责，避免两套校验口径打架。
    * 区间按"数据行数 + 余量"给，避免每格一条规则把模型撑爆。
    */
   const applyDataValidation = (defs: ColDef[]) => {
@@ -1141,11 +1127,10 @@ export const useFillSheet = () => {
      * ⚠️ 范围上界必须跟着网格行数走：新建表单默认 100 个数据行，行数由「新增行」继续往上长，
      *    若仍按"300 + 200 余量"给 500 行，Univer 会抛 "Range is out of bounds"，
      *    验证下发整体失败（下拉列没规则、数字区间不生效），控制台每次建表都报一条。
-     *    网格行数不足时按实际行数下发；行数涨了由页面在 revision 里比对 validatedCover 补下发。
+     *    网格行数不足时按实际行数下发；列 / 数据变化后由组件 applyChrome 重下发。
      */
     const maxCover = Math.max(0, ws.getMaxRows() - HEADER_ROW - 1);
     const cover = Math.min(SHEET_ROW_COUNT - HEADER_ROW - 1, maxCover, Math.max(dataRowCount(), 300) + 200);
-    validatedCover = cover;
     if (cover <= 0) return;
     defs.forEach((d, i) => {
       const colRange = ws.getRange(HEADER_ROW + 1, i, cover, 1);
@@ -1172,9 +1157,6 @@ export const useFillSheet = () => {
       colRange.setDataValidation(null);
     });
   };
-
-  /** 数据验证当前覆盖的数据行数（页面在 revision 里比对，行数涨过它时补下发） */
-  const validationCoverRows = (): number => validatedCover;
 
   /**
    * 弹出某格的原生数据验证下拉（必须该格挂着 LIST 规则）。
@@ -1371,7 +1353,6 @@ export const useFillSheet = () => {
     getApi,
     lastRow,
     dataRowCount,
-    getRowCount,
     readRecords,
     readColumn,
     normalizePercentCells,
@@ -1391,7 +1372,6 @@ export const useFillSheet = () => {
     applyColumnVisibility,
     applyColumnFormats,
     applyDataValidation,
-    validationCoverRows,
     showOptionDropdown,
     applyDataBars,
     applyFreeze,

@@ -66,6 +66,7 @@ import {
   recordIsEmpty,
   recordSignature,
   toColDefs,
+  toFillColumn,
   toFillColumns,
   type ColDef,
   type EntryRecord,
@@ -536,7 +537,7 @@ const onCanvasDblClick = () => {
   if (!origin || origin.row <= HEADER_ROW) return;
   const def = defs.value[origin.col];
   if (!def) return;
-  emit('cell-dblclick', { row: origin.row, col: origin.col, column: toFillColumns([def])[0] });
+  emit('cell-dblclick', { row: origin.row, col: origin.col, column: toFillColumn(def) });
   if (canEditCell.value && isPickerType(def.type)) openPicker(origin.row, origin.col, def.type);
 };
 
@@ -547,14 +548,15 @@ watch(
   },
 );
 
-// ===================== 查看态输入拦截 =====================
+// ===================== 输入守卫（查看态 + 项目/分区列） =====================
 /*
  * Univer OSS 1.3 没有工作表级只读权限 API（无 setSheetEditPermission / protection），
- * 查看态只能在容器捕获层拦截"会改数据或弹菜单"的输入：
- *   dblclick（进入编辑）、paste / cut、右键菜单、可打印字符与删除键。
- * 选区与滚动仍可用，便于查看态复制与浏览。
+ * 只能在容器捕获层拦下"会改数据或弹菜单"的输入。两种场景共用一套监听，handler 内按当前格判断：
+ *   1. 查看态：拦 dblclick / cut / paste / contextmenu / 可打印键与删除键，选区与滚动仍可用；
+ *   2. 填报态的项目/分区列：只拦键盘改字与 cut（单格粘贴由 use-fill-paste 拦截），
+ *      dblclick 与右键必须放行——前者打开选择器，后者要能插入/删除行。
+ * 监听在挂载时一次性装上、卸载时移除，避免形态切换时反复装卸。
  */
-const blockedReadOnlyEvents = ['dblclick', 'cut', 'paste', 'contextmenu'] as const;
 const READONLY_BLOCKED_KEYS = new Set(['Delete', 'Backspace', 'Enter', 'F2']);
 let guardedEl: HTMLElement | null = null;
 
@@ -562,34 +564,52 @@ const blockEvent = (e: Event) => {
   e.preventDefault();
   e.stopPropagation();
 };
-const onReadOnlyKeydown = (e: KeyboardEvent) => {
+
+/** 当前活动格是否为项目/项目分区列（这两类只能由选择器写入） */
+const activeCellIsPicker = (): boolean => {
+  const origin = sheetApi.selectionOrigin();
+  if (!origin) return false;
+  const def = defs.value[origin.col];
+  return !!def && isPickerType(def.type);
+};
+
+const onCanvasKeydown = (e: KeyboardEvent) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key.length === 1 || READONLY_BLOCKED_KEYS.has(e.key)) {
-    e.preventDefault();
-    e.stopPropagation();
-  }
+  if (canEditCell.value && !activeCellIsPicker()) return;
+  if (e.key.length === 1 || READONLY_BLOCKED_KEYS.has(e.key)) blockEvent(e);
+};
+const onCanvasCut = (e: Event) => {
+  if (!canEditCell.value || activeCellIsPicker()) blockEvent(e);
+};
+const onReadOnlyDblClick = (e: Event) => {
+  if (!canEditCell.value) blockEvent(e);
+};
+const onReadOnlyPaste = (e: Event) => {
+  if (!canEditCell.value) blockEvent(e);
+};
+const onReadOnlyContextMenu = (e: Event) => {
+  if (!canEditCell.value) blockEvent(e);
 };
 
-const applyReadOnlyGuard = (readOnly: boolean) => {
+const attachInputGuards = () => {
   const el = containerRef.value;
-  if (!el) return;
-  if (readOnly && !guardedEl) {
-    el.addEventListener('keydown', onReadOnlyKeydown, true);
-    blockedReadOnlyEvents.forEach((name) => el.addEventListener(name, blockEvent, true));
-    guardedEl = el;
-    return;
-  }
-  if (!readOnly && guardedEl) {
-    guardedEl.removeEventListener('keydown', onReadOnlyKeydown, true);
-    blockedReadOnlyEvents.forEach((name) => guardedEl?.removeEventListener(name, blockEvent, true));
-    guardedEl = null;
-  }
+  if (!el || guardedEl) return;
+  el.addEventListener('keydown', onCanvasKeydown, true);
+  el.addEventListener('cut', onCanvasCut, true);
+  el.addEventListener('dblclick', onReadOnlyDblClick, true);
+  el.addEventListener('paste', onReadOnlyPaste, true);
+  el.addEventListener('contextmenu', onReadOnlyContextMenu, true);
+  guardedEl = el;
 };
-
-watch(
-  () => canEditCell.value,
-  (editable) => applyReadOnlyGuard(!editable),
-);
+const detachInputGuards = () => {
+  if (!guardedEl) return;
+  guardedEl.removeEventListener('keydown', onCanvasKeydown, true);
+  guardedEl.removeEventListener('cut', onCanvasCut, true);
+  guardedEl.removeEventListener('dblclick', onReadOnlyDblClick, true);
+  guardedEl.removeEventListener('paste', onReadOnlyPaste, true);
+  guardedEl.removeEventListener('contextmenu', onReadOnlyContextMenu, true);
+  guardedEl = null;
+};
 
 // ===================== 主题 =====================
 /** 站点 dark 类变化 → Univer 切换自身主题（Univer 不读 html.dark） */
@@ -600,7 +620,8 @@ let themeObserver: MutationObserver | null = null;
 
 // ===================== 生命周期 =====================
 const destroy = () => {
-  applyReadOnlyGuard(false);
+  detachInputGuards();
+  paste.detach();
   containerRef.value?.removeEventListener('dblclick', onCanvasDblClick);
   themeObserver?.disconnect();
   themeObserver = null;
@@ -621,7 +642,7 @@ onMounted(async () => {
   themeObserver = new MutationObserver(syncTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   seedEmptyRows();
-  applyReadOnlyGuard(!canEditCell.value);
+  attachInputGuards();
 });
 
 onBeforeUnmount(() => {

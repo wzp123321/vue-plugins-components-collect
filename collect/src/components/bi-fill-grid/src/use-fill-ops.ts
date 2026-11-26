@@ -1,6 +1,6 @@
 // BI 填报表格（bi-fill-grid）—— 行列 / 列结构操作
 // ============================================================================
-// 从页面侧 useEntryOps 抽取后只保留组件需要的能力：
+// 只保留组件需要的结构操作能力：
 //   行：追加 / 上方插入 / 下方插入 / 删除选中行；
 //   列：新增 / 指定位置插入 / 改列定义 / 删除列；
 // 去掉模板、批量填充、数据质量清理、提交与本地提示（提示交给宿主）。
@@ -18,6 +18,7 @@ import {
   optionNames,
   recordValueOf,
   removeRecordValue,
+  resolveDataFormat,
   setRecordValue,
   typeLabel,
   type ColDef,
@@ -35,6 +36,14 @@ export const MAX_FILL_COLUMNS = SHEET_COLUMN_COUNT;
 
 /** 物理字段名约定：字母 / 下划线开头，只含字母数字下划线 */
 const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** 物理字段名校验（新增 / 改列共用同一份文案） */
+const fieldNameError = (name: string, taken: (n: string) => boolean): string => {
+  if (!FIELD_NAME_PATTERN.test(name)) return '物理字段名需以字母或下划线开头，只能包含字母、数字、下划线';
+  if (taken(name)) return `物理字段名「${name}」已存在`;
+  return '';
+};
+
 /** 新增列的默认宽度 */
 const NEW_COL_WIDTH = 120;
 
@@ -79,9 +88,7 @@ export interface FillOpsOptions {
 
 /** dataFormat → 内部列类型 + 规则（number + percent 走内部 percent，integer 落到 rules.integer） */
 const buildColDef = (input: ColumnInput, field: string): ColDef => {
-  const type = (input.type === 'number' && input.dataFormat === 'percent' ? 'percent' : input.type) as ColType;
-  const rules =
-    input.type === 'number' && input.dataFormat === 'integer' ? { ...(input.rules ?? {}), integer: true } : input.rules;
+  const { type, rules } = resolveDataFormat(input.type, input.dataFormat, input.rules);
   return {
     field,
     label: input.label.trim(),
@@ -174,12 +181,8 @@ export const useFillOps = (options: FillOpsOptions) => {
   const resolveField = (preferred?: string): { ok: true; field: string } | { ok: false; message: string } => {
     const name = (preferred ?? '').trim();
     if (name) {
-      if (!FIELD_NAME_PATTERN.test(name)) {
-        return { ok: false, message: '物理字段名需以字母或下划线开头，只能包含字母、数字、下划线' };
-      }
-      if (defs.value.some((d) => d.field === name)) {
-        return { ok: false, message: `物理字段名「${name}」已存在` };
-      }
+      const error = fieldNameError(name, (n) => defs.value.some((d) => d.field === n));
+      if (error) return { ok: false, message: error };
       const m = /^col_(\d+)$/.exec(name);
       if (m) colSeq = Math.max(colSeq, Number(m[1]));
       return { ok: true, field: name };
@@ -200,28 +203,10 @@ export const useFillOps = (options: FillOpsOptions) => {
       ? { ok: false, message: `列数已达上限 ${MAX_FILL_COLUMNS}，无法继续新增` }
       : { ok: true };
 
-  /** 新增列：插到末尾，回填空值 */
-  const addColumn = (input: ColumnInput): OpResult => {
-    const label = input.label.trim();
-    if (!label) return { ok: false, message: '请输入列名' };
-    const limit = canAddColumn();
-    if (!limit.ok) return limit;
-    if (pickerTaken(input.type)) {
-      return { ok: false, message: `已存在${typeLabel[input.type]}列，不能重复添加` };
-    }
-    const fixed = pickerFixedField(input.type);
-    const field: { ok: true; field: string } | { ok: false; message: string } = fixed
-      ? { ok: true, field: fixed }
-      : resolveField(input.field);
-    if (!field.ok) return { ok: false, message: field.message };
-    const records = sheetApi.readRecords(defs.value);
-    defs.value = [...defs.value, buildColDef({ ...input, label }, field.field)];
-    sheetApi.writeRecords(defs.value, records);
-    rebuild();
-    return { ok: true, message: `已新增列「${label}」` };
-  };
-
-  /** 在指定下标插入列（表头右键「在左 / 右侧插入列」走这里） */
+  /**
+   * 新增列 / 指定下标插入列共用一条链路（index < 0 表示追加到末尾）。
+   * 校验、定字段名、读写数据与重建只写一份，避免两条路径口径漂移。
+   */
   const insertColumnAt = (index: number, input: ColumnInput): OpResult => {
     const label = input.label.trim();
     if (!label) return { ok: false, message: '请输入列名' };
@@ -237,7 +222,7 @@ export const useFillOps = (options: FillOpsOptions) => {
     if (!field.ok) return { ok: false, message: field.message };
     // 必须先按旧 defs 读出数据：readRecords 按列下标取格，defs 一插列下标映射就失效
     const records = sheetApi.readRecords(defs.value);
-    const at = Math.max(0, Math.min(index, defs.value.length));
+    const at = index < 0 ? defs.value.length : Math.max(0, Math.min(index, defs.value.length));
     const next = defs.value.slice();
     next.splice(at, 0, buildColDef({ ...input, label }, field.field));
     defs.value = next;
@@ -245,6 +230,9 @@ export const useFillOps = (options: FillOpsOptions) => {
     rebuild();
     return { ok: true, message: `已新增列「${label}」` };
   };
+
+  /** 新增列：追加到末尾 */
+  const addColumn = (input: ColumnInput): OpResult => insertColumnAt(-1, input);
 
   /** 改列定义（名称 / 类型 / 必填 / 选项 / 可见性 / 物理字段名 / 默认值）；宽度沿用原值 */
   const updateColumn = (field: string, patch: Partial<ColDef> & { dataFormat?: FillNumberFormat }): OpResult => {
@@ -264,29 +252,17 @@ export const useFillOps = (options: FillOpsOptions) => {
     const nextPatch: Partial<ColDef> = { ...patch };
     delete (nextPatch as { dataFormat?: FillNumberFormat }).dataFormat;
     if (dataFormat && prev.type !== 'percent') {
-      if (dataFormat === 'percent') {
-        nextPatch.type = 'percent';
-        nextPatch.rules = { ...(patch.rules ?? prev.rules ?? {}) };
-      } else if (dataFormat === 'integer') {
-        nextPatch.type = 'number';
-        nextPatch.rules = { ...(patch.rules ?? prev.rules ?? {}), integer: true };
-      } else {
-        nextPatch.type = 'number';
-        const rules = { ...(patch.rules ?? prev.rules ?? {}) };
-        delete rules.integer;
-        nextPatch.rules = rules;
-      }
+      const resolved = resolveDataFormat('number', dataFormat, patch.rules ?? prev.rules);
+      nextPatch.type = resolved.type;
+      nextPatch.rules = { ...(resolved.rules ?? {}) };
+      if (dataFormat === 'decimal') delete nextPatch.rules.integer;
     }
     if (nextPatch.type && pickerTaken(nextPatch.type, field)) {
       return { ok: false, message: `已存在${typeLabel[nextPatch.type]}列，不能重复设置` };
     }
     if (renaming) {
-      if (!FIELD_NAME_PATTERN.test(wanted)) {
-        return { ok: false, message: '物理字段名需以字母或下划线开头，只能包含字母、数字、下划线' };
-      }
-      if (defs.value.some((d) => d.field === wanted)) {
-        return { ok: false, message: `物理字段名「${wanted}」已存在` };
-      }
+      const error = fieldNameError(wanted, (n) => defs.value.some((d) => d.field === n));
+      if (error) return { ok: false, message: error };
     }
     const nextDef: ColDef = { ...prev, ...nextPatch, field: renaming ? wanted : field };
     // 改字段名必须先按旧结构读一遍，改完 defs 再迁移，否则这一列的值会读丢
@@ -357,10 +333,8 @@ export const useFillOps = (options: FillOpsOptions) => {
       seen.add(d.field);
     });
     (['project', 'projectZone'] as ColType[]).forEach((type) => {
-      const cols = defs.value.filter((d) => d.type === type);
-      if (cols.length > 1) {
-        errors.push({ rowId: '', fieldId: cols[1].field, message: `${typeLabel[type]}列只能有一列` });
-      }
+      const dup = pickerTaken(type);
+      if (dup) errors.push({ rowId: '', fieldId: dup.field, message: `${typeLabel[type]}列只能有一列` });
     });
     return { valid: errors.length === 0, errors, firstError: errors[0] ?? null };
   };

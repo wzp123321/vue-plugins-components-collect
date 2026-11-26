@@ -79,7 +79,7 @@
 
 ### Requirement: 单元格与项目列数据结构
 
-组件 SHALL 以 `cellData[行][列]` 表示单元格，第 0 行为表头，业务行自第 1 行开始。文本、数值、日期、下拉列 SHALL 存 `{ v }`；项目与项目分区列 SHALL 存 `{ v: 名称, custom: 三字段 }`，项目固定输出 `project_id`、`project_code`、`project_name`，项目分区固定输出 `project_zone_id`、`project_zone_code`、`project_zone_name`。
+组件 SHALL 以 `cellData[行][列]` 表示单元格，第 0 行为表头，业务行自第 1 行开始。文本、数值、日期、下拉列 SHALL 存 `{ v }`；项目与项目分区列 SHALL 存 `{ v: 名称, custom: 三字段 }`，项目固定输出 `project_id`、`project_code`、`project_name`，项目分区固定输出 `project_zone_id`、`project_zone_code`、`project_zone_name`。 项目与项目分区列 SHALL NOT 接受键盘直接改写或粘贴写入；这两类列的写入只能来自内置选择器，组件 SHALL 拦截其键盘输入、删除与粘贴。
 
 #### Scenario: 初始化表头
 
@@ -90,6 +90,12 @@
 
 - **WHEN** 项目列选中「北京总部基地」
 - **THEN** 单元格为 `{ v: '北京总部基地', custom: { project_id, project_code, project_name } }`
+
+
+#### Scenario: 项目列禁止手动改字
+
+- **WHEN** 用户在填报态选中项目/项目分区列单元格后直接键入、按删除键或粘贴文本
+- **THEN** 输入被拦截，单元格值不变；双击该格仍可打开选择器写入
 
 ### Requirement: 行初始化与行操作
 

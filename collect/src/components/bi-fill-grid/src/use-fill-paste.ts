@@ -13,16 +13,7 @@
 //   - 组件不弹任何全局提示，拒绝原因通过 onReject 回调交给宿主自行展示。
 // ============================================================================
 import { onBeforeUnmount, type Ref } from 'vue';
-import {
-  DATE_PATTERN,
-  HEADER_ROW,
-  isOptionType,
-  isOptionValue,
-  isPickerType,
-  normalizeDate,
-  percentNumber,
-  type ColDef,
-} from './schema';
+import { HEADER_ROW, cellReason, isPickerType, type ColDef } from './schema';
 import type { FillSheet } from './use-fill-sheet';
 import type { FillPasteRejectedPayload } from '../types';
 
@@ -35,58 +26,11 @@ export interface FillPasteOptions {
   onReject: (payload: FillPasteRejectedPayload) => void;
 }
 
-const reCache = new Map<string, RegExp | null>();
-const reOf = (src: string): RegExp | null => {
-  if (reCache.has(src)) return reCache.get(src) ?? null;
-  let re: RegExp | null = null;
-  try {
-    re = new RegExp(src);
-  } catch {
-    re = null;
-  }
-  reCache.set(src, re);
-  return re;
-};
-
 /** 剪贴板文本 → 二维矩阵（Excel / WPS 复制出的文本是 TSV；末尾空行去掉） */
 const parseMatrix = (text: string): string[][] => {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
   return lines.map((line) => line.split('\t'));
-};
-
-/** 单格取值是否合法：返回空串表示通过，否则返回可读原因 */
-const invalidReason = (d: ColDef, raw: string): string => {
-  const value = raw.trim();
-  // 空格子视为清空，交给必填校验，粘贴阶段不拦
-  if (!value) return '';
-  if (d.type === 'number') {
-    const n = Number(value);
-    if (Number.isNaN(n)) return '需为数值';
-    if (d.rules?.integer && !Number.isInteger(n)) return '需为整数';
-    if (d.rules?.min !== undefined && n < d.rules.min) return `不能小于 ${d.rules.min}`;
-    if (d.rules?.max !== undefined && n > d.rules.max) return `不能大于 ${d.rules.max}`;
-    return '';
-  }
-  if (d.type === 'percent') {
-    const n = percentNumber(value);
-    if (n === null) return '需为百分比（如 12%）';
-    if (d.rules?.min !== undefined && n < d.rules.min) return `不能小于 ${d.rules.min}%`;
-    if (d.rules?.max !== undefined && n > d.rules.max) return `不能大于 ${d.rules.max}%`;
-    return '';
-  }
-  if (d.type === 'date') {
-    if (DATE_PATTERN.test(value)) return '';
-    return normalizeDate(value) ? '' : '格式应为 YYYY-MM-DD';
-  }
-  if (isOptionType(d.type) && d.options?.length && !isOptionValue(d, value)) return '不在可选项中';
-  if (d.rules?.minLen !== undefined && value.length < d.rules.minLen) return `至少 ${d.rules.minLen} 个字符`;
-  if (d.rules?.maxLen !== undefined && value.length > d.rules.maxLen) return `最多 ${d.rules.maxLen} 个字符`;
-  if (d.rules?.pattern) {
-    const re = reOf(d.rules.pattern);
-    if (re && !re.test(value)) return d.rules.patternMsg || '格式不正确';
-  }
-  return '';
 };
 
 export const useFillPaste = (options: FillPasteOptions) => {
@@ -115,7 +59,7 @@ export const useFillPaste = (options: FillPasteOptions) => {
         if (isPickerType(d.type)) {
           return rejectOf({ reason: 'picker', row, col, fieldId: d.field }, '项目/项目分区列仅支持手动选择');
         }
-        const reason = invalidReason(d, matrix[r][c]);
+        const reason = cellReason(d, matrix[r][c].trim(), { looseDate: true });
         if (reason) return rejectOf({ reason: 'invalid', row, col, fieldId: d.field }, reason);
       }
     }
@@ -124,15 +68,27 @@ export const useFillPaste = (options: FillPasteOptions) => {
 
   const onPaste = (e: ClipboardEvent) => {
     if (!canEdit()) return;
+    const origin = sheetApi.selectionOrigin();
+    if (!origin || !defs.value.length) return;
+    // 项目 / 分区列连单格粘贴也拒绝：文本无法还原 custom 里的 id/code（原生粘贴会把它清掉）
+    const originDef = defs.value[origin.col];
+    if (originDef && isPickerType(originDef.type)) {
+      e.preventDefault();
+      e.stopPropagation();
+      onReject(
+        rejectOf(
+          { reason: 'picker', row: origin.row, col: origin.col, fieldId: originDef.field },
+          '项目/项目分区列仅支持手动选择',
+        ),
+      );
+      return;
+    }
     const text = e.clipboardData?.getData('text/plain') ?? '';
     if (!text) return;
     const matrix = parseMatrix(text);
     const cellCount = matrix.reduce((n, line) => n + line.length, 0);
     // 单格粘贴保持原生行为（编辑框内粘贴片段不应被拦）
     if (cellCount <= 1) return;
-    const origin = sheetApi.selectionOrigin();
-    if (!origin) return;
-    if (!defs.value.length) return;
     const bad = findFirstBad(matrix, origin.row, origin.col);
     if (!bad) return;
     // 整次拒绝：拦下原生粘贴并回报宿主

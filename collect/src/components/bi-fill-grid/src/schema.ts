@@ -44,8 +44,15 @@ import {
 } from '@/utils/bi-entry';
 /* 院区数据被 vxe / vtable 两套录入台直接引用，按设计留在原路径不动，组件反向引用 */
 import { findRegionByName, isRegionValue } from '@/pages/data-platform/univer-entry/region-data';
-import { PICKER_META, findPickerLeafByName, isPickerValue, pickerNameOf, pickerPlain } from './project-data';
-import type { FillColumn, FillOption } from '../types';
+import {
+  PICKER_META,
+  findPickerLeafByName,
+  isPickerValue,
+  pickerNameOf,
+  pickerPlain,
+  type PickerType,
+} from './project-data';
+import type { FillColumn, FillNumberFormat, FillOption } from '../types';
 
 export type { ColRule, ColType, CrossKind, CrossRule };
 export {
@@ -289,8 +296,129 @@ export interface RawCellData {
   custom?: Record<string, unknown> | null;
 }
 
-const isRawCellData = (v: unknown): v is RawCellData =>
+export const isRawCellData = (v: unknown): v is RawCellData =>
   !!v && typeof v === 'object' && !Array.isArray(v) && ('v' in v || 'custom' in v);
+
+/* ===================== 共用判定与转换（校验 / 粘贴 / 网格读写单点） ===================== */
+
+/** 正则缓存：逐列校验与粘贴校验共用同一份编译结果 */
+const reCache = new Map<string, RegExp | null>();
+export const reOf = (src: string): RegExp | null => {
+  if (reCache.has(src)) return reCache.get(src) ?? null;
+  let re: RegExp | null = null;
+  try {
+    re = new RegExp(src);
+  } catch {
+    re = null;
+  }
+  reCache.set(src, re);
+  return re;
+};
+
+/** 数值位宽硬限制（保存级规则）：整数 ≤10 位、小数 ≤4 位 */
+export const MAX_INT_DIGITS = 10;
+export const MAX_DECIMAL_DIGITS = 4;
+
+const stripNumberText = (raw: string): string => raw.replace(/[,\s%]/g, '').replace(/^\+/, '');
+
+/** 展开科学计数法并归一前导零，返回普通十进制文本（识别失败时原样返回） */
+export const normalizeNumberText = (raw: string): string => {
+  const s = stripNumberText(raw);
+  const matched = /^(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(s);
+  if (!matched) return raw;
+  const intPart = matched[1] || '0';
+  const fracPart = matched[2] ?? '';
+  const exp = matched[3] ? Number(matched[3]) : 0;
+  const digits = intPart + fracPart;
+  const pointAt = intPart.length + exp;
+  let int = '';
+  let frac = '';
+  if (pointAt <= 0) {
+    int = '0';
+    frac = '0'.repeat(-pointAt) + digits;
+  } else if (pointAt >= digits.length) {
+    int = digits + '0'.repeat(pointAt - digits.length);
+  } else {
+    int = digits.slice(0, pointAt);
+    frac = digits.slice(pointAt);
+  }
+  int = int.replace(/^0+/, '') || '0';
+  return frac ? `${int}.${frac}` : int;
+};
+
+/** 位宽判定：返回空串表示通过 */
+export const precisionReason = (raw: unknown): string => {
+  const text = normalizeNumberText(String(raw)).replace(/^-/, '');
+  if (!/^\d+(\.\d+)?$/.test(text)) return '';
+  const [intRaw, fracRaw = ''] = text.split('.');
+  const intLen = intRaw.replace(/^0+/, '').length;
+  const fracLen = fracRaw.replace(/0+$/, '').length;
+  if (intLen > MAX_INT_DIGITS) return `整数位最多 ${MAX_INT_DIGITS} 位`;
+  if (fracLen > MAX_DECIMAL_DIGITS) return `小数位最多 ${MAX_DECIMAL_DIGITS} 位`;
+  return '';
+};
+
+/**
+ * 单格数值/格式校验的裸原因（不含列名）：逐列校验与粘贴校验共用。
+ * strict 档才判数值位宽（保存级）；looseDate 档额外接受 2024/3/1 这类写法（粘贴宽进口径）。
+ */
+export const cellReason = (
+  d: ColDef,
+  value: unknown,
+  options: { strict?: boolean; looseDate?: boolean } = {},
+): string => {
+  const text = String(value);
+  if (d.type === 'number') {
+    const n = Number(value);
+    if (Number.isNaN(n)) return '需为数值';
+    if (d.rules?.integer && !Number.isInteger(n)) return '需为整数';
+    if (d.rules?.min !== undefined && n < d.rules.min) return `不能小于 ${d.rules.min}`;
+    if (d.rules?.max !== undefined && n > d.rules.max) return `不能大于 ${d.rules.max}`;
+    return options.strict ? precisionReason(value) : '';
+  }
+  if (d.type === 'percent') {
+    const n = percentNumber(value);
+    if (n === null) return '需为百分比（如 12%）';
+    if (d.rules?.min !== undefined && n < d.rules.min) return `不能小于 ${d.rules.min}%`;
+    if (d.rules?.max !== undefined && n > d.rules.max) return `不能大于 ${d.rules.max}%`;
+    return options.strict ? precisionReason(value) : '';
+  }
+  if (d.type === 'date') {
+    if (DATE_PATTERN.test(text)) return '';
+    if (options.looseDate && normalizeDate(text)) return '';
+    return '格式应为 YYYY-MM-DD';
+  }
+  if (isOptionType(d.type) && d.options?.length && !isOptionValue(d, value)) return `「${text}」不在可选项中`;
+  if (d.rules?.minLen !== undefined && text.length < d.rules.minLen) return `至少 ${d.rules.minLen} 个字符`;
+  if (d.rules?.maxLen !== undefined && text.length > d.rules.maxLen) return `最多 ${d.rules.maxLen} 个字符`;
+  if (d.rules?.pattern) {
+    const re = reOf(d.rules.pattern);
+    if (re && !re.test(text)) return d.rules.patternMsg || '格式不正确';
+  }
+  return '';
+};
+
+/** 项目/分区单元格写入：名称进 v（原生渲染），业务对象进 custom */
+export const pickerCellValue = (type: PickerType, v: unknown): CellWriteValue => {
+  const picked = isPickerValue(type, v) ? v : findPickerLeafByName(type, v);
+  return picked ? { v: pickerNameOf(type, picked), custom: pickerPlain(picked) } : { v: '', custom: null };
+};
+
+/** 项目/分区单元格读取：只有 custom 名称与显示文字一致才认 custom，避免「新名字 + 旧 id/code」 */
+export const pickerValueFromCell = (type: PickerType, v: unknown): unknown => {
+  const cell = isRawCellData(v) ? v : null;
+  const raw = cell ? cell.v : v;
+  const custom = cell?.custom;
+  const nameKey = PICKER_META[type].nameKey;
+  const shown = String(raw ?? '').trim();
+  const customName = isPickerValue(type, custom) ? pickerPlain(custom)[nameKey] ?? '' : '';
+  const source = customName && customName === shown ? custom : raw;
+  if (isPickerValue(type, source)) return pickerPlain(source);
+  const hit = findPickerLeafByName(type, source);
+  if (hit) return pickerPlain(hit);
+  // 反查不到时保留原文交给校验报错，不能静默清空（否则必填/完整性校验被绕过）
+  return shown ? { [nameKey]: shown } : '';
+};
 
 /** 院区值 → 展示名：导出 Excel / CSV、错误清单、状态栏一律只输出 name */
 export const regionNameOf = (v: unknown): string => {
@@ -357,12 +485,7 @@ export const toCellValue = (d: ColDef, v: unknown): CellWriteValue => {
       custom: { name: region.name, id: region.id, code: region.code },
     };
   }
-  if (isPickerType(d.type)) {
-    // 业务侧可能传结构化值对象，也可能传名称（导入 / 批量填充按名称反查）
-    const picked = isPickerValue(d.type, v) ? v : findPickerLeafByName(d.type, v);
-    if (!picked) return { v: '', custom: null };
-    return { v: pickerNameOf(d.type, picked), custom: pickerPlain(picked) };
-  }
+  if (isPickerType(d.type)) return pickerCellValue(d.type, v);
   return isBlank(v) ? '' : String(v);
 };
 
@@ -398,24 +521,7 @@ export const fromCellValue = (d: ColDef, v: unknown, display?: string): unknown 
     const hit = findRegionByName(source);
     return hit ? { ...hit } : '';
   }
-  if (isPickerType(d.type)) {
-    // 三种入参都要吃：网格原始 ICellData、业务侧结构化值、导入/批量填充的名称
-    const custom = cell?.custom;
-    const nameKey = PICKER_META[d.type].nameKey;
-    const shown = String(raw ?? '').trim();
-    // 只有 custom 里的名称与格子显示文字一致时才认 custom：
-    // 用户选中后又手工改字，custom 还是旧项目，直接取它会「显示新名字、存旧 id/code」
-    const customName = isPickerValue(d.type, custom) ? pickerPlain(custom)[nameKey] ?? '' : '';
-    const source = customName && customName === shown ? custom : raw;
-    if (isPickerValue(d.type, source)) {
-      return pickerPlain(source);
-    }
-    const hit = findPickerLeafByName(d.type, source);
-    if (hit) return pickerPlain(hit);
-    // 反查不到（用户在格子里手敲了列表里没有的名称）：保留原文交给校验报错，
-    // 不能直接返回 '' —— 那等于把用户输入静默清空，还过掉了必填/完整性校验
-    return shown ? { [nameKey]: shown } : '';
-  }
+  if (isPickerType(d.type)) return pickerValueFromCell(d.type, v);
   if (d.type === 'date') {
     if (isBlank(raw)) return '';
     /*
@@ -459,12 +565,28 @@ const fixedFieldOf = (type: ColType, field: string): string => {
   return field;
 };
 
+/**
+ * 公共 dataFormat → 内部列类型 + 规则。
+ * schema 导入、抽屉新增列、抽屉改列三处共用，避免同一换算抄三份后口径漂移。
+ * decimal 分支保留传入 rules（是否清 integer 由改列调用方决定）。
+ */
+export const resolveDataFormat = (
+  type: ColType,
+  dataFormat: FillNumberFormat | undefined,
+  rules?: ColRule,
+): { type: ColType; rules?: ColRule } => {
+  if (type === 'number' && dataFormat === 'percent') return { type: 'percent', rules };
+  if (type === 'number' && dataFormat === 'integer') {
+    return { type: 'number', rules: { ...(rules ?? {}), integer: true } };
+  }
+  return { type, rules };
+};
+
 export const toColDefs = (columns: FillColumn[]): ColDef[] =>
   columns
     .filter((c) => (!!c.field || c.type === 'project' || c.type === 'projectZone') && !!String(c.label ?? '').trim() && !c.disabled)
     .map((c) => {
-      const type = (c.type === 'number' && c.dataFormat === 'percent' ? 'percent' : c.type) as ColType;
-      const rules = c.type === 'number' && c.dataFormat === 'integer' ? { ...(c.rules ?? {}), integer: true } : c.rules;
+      const { type, rules } = resolveDataFormat(c.type, c.dataFormat, c.rules);
       return {
         field: fixedFieldOf(type, c.field),
         label: c.label,
@@ -488,18 +610,19 @@ const numberFormatOf = (d: ColDef): FillColumn['dataFormat'] => {
 };
 
 /** ColDef → FillColumn：回传宿主时还原公共口径（percent 仍以 number + dataFormat 表示） */
-export const toFillColumns = (defs: ColDef[]): FillColumn[] =>
-  defs.map((d) => ({
-    field: d.field,
-    label: d.label,
-    type: (d.type === 'percent' ? 'number' : d.type) as FillColumn['type'],
-    dataFormat: numberFormatOf(d),
-    required: d.required ?? false,
-    options: d.options,
-    dateFormat: d.dateFormat,
-    width: d.width,
-    visible: d.visible,
-    rules: d.rules,
-    cross: d.cross,
-    defaultValue: d.defaultValue,
-  }));
+export const toFillColumn = (d: ColDef): FillColumn => ({
+  field: d.field,
+  label: d.label,
+  type: (d.type === 'percent' ? 'number' : d.type) as FillColumn['type'],
+  dataFormat: numberFormatOf(d),
+  required: d.required ?? false,
+  options: d.options,
+  dateFormat: d.dateFormat,
+  width: d.width,
+  visible: d.visible,
+  rules: d.rules,
+  cross: d.cross,
+  defaultValue: d.defaultValue,
+});
+
+export const toFillColumns = (defs: ColDef[]): FillColumn[] => defs.map(toFillColumn);

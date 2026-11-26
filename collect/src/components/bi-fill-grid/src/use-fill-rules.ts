@@ -1,6 +1,6 @@
 // BI 填报表格（bi-fill-grid）—— 单元格校验引擎
 // ============================================================================
-// 从页面侧 useEntryRules 抽取后新增三件事：
+// 在通用校验口径之上补三件事：
 //   1. 错误统一带 rowId（对外契约 { rowId, fieldId, message }），内部再换算成网格坐标标红；
 //   2. setErrors / clearErrors / getErrors 支持后端错误回填与读回；
 //   3. 行数阈值：≤3000 行走实时增量标红，>3000 行不在录入过程标红（由组件控制是否调用）。
@@ -11,18 +11,15 @@
 import { computed, ref, type Ref } from 'vue';
 import {
   HEADER_ROW,
-  DATE_PATTERN,
+  cellReason,
+  crossError,
   displayTextOf,
   isBlank,
-  isOptionType,
   isPickerType,
-  isOptionValue,
-  percentNumber,
   recordIsEmpty,
   recordValueOf,
   sigValueOf,
   type ColDef,
-  type CrossRule,
   type EntryRecord,
 } from './schema';
 import type { FillSheet } from './use-fill-sheet';
@@ -31,60 +28,6 @@ import type { FillError, FillValidationResult } from '../types';
 
 /** 实时标红行数上限：超过后关闭录入过程校验，改由宿主提交时显式校验 */
 export const LIVE_VALIDATE_LIMIT = 3000;
-
-/**
- * 数值位宽硬限制（与后端定长数值列对齐）：整数部分 ≤10 位、小数部分 ≤4 位。
- * ⚠️ 位宽属于「保存级规则」：只在 validateRows()（strict 档）判定；
- *    实时标红与粘贴校验不参与，避免用户输入到一半就被打断。
- */
-export const MAX_INT_DIGITS = 10;
-export const MAX_DECIMAL_DIGITS = 4;
-
-/** 去掉千分位、空格、百分号与正号，便于后续按字符串判位 */
-const stripNumberText = (raw: string): string => raw.replace(/[,\s%]/g, '').replace(/^\+/, '');
-
-/**
- * 展开科学计数法并归一前导零，返回普通十进制文本（识别失败时原样返回）。
- * 例：`1e5` → `100000`、`1.2e-3` → `0.0012`。
- */
-export const normalizeNumberText = (raw: string): string => {
-  const s = stripNumberText(raw);
-  const matched = /^(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(s);
-  if (!matched) return raw;
-  const intPart = matched[1] || '0';
-  const fracPart = matched[2] ?? '';
-  const exp = matched[3] ? Number(matched[3]) : 0;
-  const digits = intPart + fracPart;
-  const pointAt = intPart.length + exp;
-  let int = '';
-  let frac = '';
-  if (pointAt <= 0) {
-    int = '0';
-    frac = '0'.repeat(-pointAt) + digits;
-  } else if (pointAt >= digits.length) {
-    int = digits + '0'.repeat(pointAt - digits.length);
-  } else {
-    int = digits.slice(0, pointAt);
-    frac = digits.slice(pointAt);
-  }
-  int = int.replace(/^0+/, '') || '0';
-  return frac ? `${int}.${frac}` : int;
-};
-
-/**
- * 位宽判定：按归一后的十进制文本计数（不用 Number，避免 16 位以上丢精度）。
- * 返回空串表示通过，否则返回可直接展示的原因。
- */
-export const precisionReason = (raw: unknown, label: string): string => {
-  const text = normalizeNumberText(String(raw)).replace(/^-/, '');
-  if (!/^\d+(\.\d+)?$/.test(text)) return '';
-  const [intRaw, fracRaw = ''] = text.split('.');
-  const intLen = intRaw.replace(/^0+/, '').length;
-  const fracLen = fracRaw.replace(/0+$/, '').length;
-  if (intLen > MAX_INT_DIGITS) return `${label}整数位最多 ${MAX_INT_DIGITS} 位`;
-  if (fracLen > MAX_DECIMAL_DIGITS) return `${label}小数位最多 ${MAX_DECIMAL_DIGITS} 位`;
-  return '';
-};
 
 /** 内部错误（带网格坐标，供标红 / 跳转） */
 export interface CellError {
@@ -107,45 +50,6 @@ export interface CellError {
 const ERR_BORDER_COLOR = '#f56c6c';
 const ERR_FILL = '#fff1f0';
 const BORDER_MEDIUM = 2;
-
-const reCache = new Map<string, RegExp | null>();
-const reOf = (src: string): RegExp | null => {
-  if (reCache.has(src)) return reCache.get(src) ?? null;
-  let re: RegExp | null = null;
-  try {
-    re = new RegExp(src);
-  } catch {
-    re = null;
-  }
-  reCache.set(src, re);
-  return re;
-};
-
-/** 跨列规则判定：返回错误消息（空串表示通过） */
-const checkCross = (rec: EntryRecord, def: ColDef, value: unknown, labelOf: (f: string) => string): string => {
-  const rules = def.cross;
-  if (!rules?.length) return '';
-  for (let i = 0; i < rules.length; i++) {
-    const c: CrossRule = rules[i];
-    const otherVal = rec[c.other];
-    const otherLabel = labelOf(c.other);
-    if (c.kind === 'requiredIf') {
-      if (!isBlank(otherVal) && isBlank(value)) return c.msg || `${def.label}为必填（${otherLabel}已填）`;
-    } else if (!isBlank(value) && !isBlank(otherVal)) {
-      if (c.kind === 'eq') {
-        if (String(value) !== String(otherVal)) return c.msg || `${def.label}需与${otherLabel}一致`;
-      } else {
-        const a = Number(value);
-        const b = Number(otherVal);
-        const numeric = !Number.isNaN(a) && !Number.isNaN(b) && String(value).trim() !== '' && String(otherVal).trim() !== '';
-        const cmp = numeric ? a - b : String(value).localeCompare(String(otherVal));
-        if (c.kind === 'gte' && cmp < 0) return c.msg || `${def.label}不能早于/小于${otherLabel}`;
-        if (c.kind === 'lte' && cmp > 0) return c.msg || `${def.label}不能晚于/大于${otherLabel}`;
-      }
-    }
-  }
-  return '';
-};
 
 type DupMaps = Map<string, Map<string, number>>;
 
@@ -210,38 +114,15 @@ export const useFillRules = (options: FillRulesOptions) => {
           if (hit > 1) msg = `${d.label}「${displayTextOf(d, value)}」重复`;
         }
       } else if (!isBlank(value)) {
-        if (d.type === 'number') {
-          const n = Number(value);
-          if (Number.isNaN(n)) msg = `${d.label}需为数值`;
-          else if (d.rules?.integer && !Number.isInteger(n)) msg = `${d.label}需为整数`;
-          else if (d.rules?.min !== undefined && n < d.rules.min) msg = `${d.label}不能小于 ${d.rules.min}`;
-          else if (d.rules?.max !== undefined && n > d.rules.max) msg = `${d.label}不能大于 ${d.rules.max}`;
-          else if (strict) msg = precisionReason(value, d.label);
-        }
-        if (d.type === 'percent') {
-          const n = percentNumber(value);
-          if (n === null) msg = `${d.label}需为百分比（如 12%）`;
-          else if (d.rules?.min !== undefined && n < d.rules.min) msg = `${d.label}不能小于 ${d.rules.min}%`;
-          else if (d.rules?.max !== undefined && n > d.rules.max) msg = `${d.label}不能大于 ${d.rules.max}%`;
-          // 百分比按「显示文本」判位（12.3456% = 2 位整数 + 4 位小数），不按底层比值
-          else if (strict) msg = precisionReason(value, d.label);
-        }
-        if (!msg && d.type === 'date' && !DATE_PATTERN.test(String(value))) msg = `${d.label}格式应为 YYYY-MM-DD`;
-        if (!msg && isOptionType(d.type) && d.options?.length && !isOptionValue(d, value)) {
-          msg = `${d.label}「${String(value)}」不在可选项中`;
-        }
-        const s = String(value);
-        if (!msg && d.rules?.minLen !== undefined && s.length < d.rules.minLen) msg = `${d.label}至少 ${d.rules.minLen} 个字符`;
-        if (!msg && d.rules?.maxLen !== undefined && s.length > d.rules.maxLen) msg = `${d.label}最多 ${d.rules.maxLen} 个字符`;
-        if (!msg && d.rules?.pattern) {
-          const re = reOf(d.rules.pattern);
-          if (re && !re.test(s)) msg = d.rules.patternMsg || `${d.label}格式不正确`;
-        }
+        // 数值 / 百分比 / 日期 / 选项 / 长度 / 正则：与粘贴校验共用裸原因，列名在此统一加
+        const reason = cellReason(d, value, { strict });
+        if (reason) msg = `${d.label}${reason}`;
         if (!msg && d.rules?.unique) {
+          const s = String(value);
           const hit = dupMaps.get(d.field)?.get(s) ?? 0;
           if (hit > 1) msg = `${d.label}「${s}」重复`;
         }
-        if (!msg) msg = checkCross(rec, d, value, (f) => labelOf(defs, f));
+        if (!msg) msg = crossError(rec, d, value, (f) => labelOf(defs, f));
       }
       if (msg) {
         list.push({

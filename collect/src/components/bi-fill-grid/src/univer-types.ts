@@ -77,11 +77,6 @@ export interface UCellData {
   custom?: Record<string, unknown> | null;
 }
 
-/** 事件订阅句柄：destroy 时 dispose 解绑 */
-export interface UDisposable {
-  dispose(): void;
-}
-
 /**
  * 筛选模型（FFilter 的最小可用子集）。
  * 必须声明在 `URange` 之前：`URange.createFilter()` 引用了它。
@@ -89,7 +84,6 @@ export interface UDisposable {
  * 无论哪个写在前面都会被 `no-use-before-define` 判为「先用后定义」。
  */
 export interface UFilter {
-  getFilteredOutRows(): number[];
   /** 当前筛选区（用它判断列数是否已覆盖，避免每次重建都清掉用户已设的条件） */
   getRange(): { getRange(): UIRange };
   /** 移除筛选（放开漏斗 / 重建筛选区前调用） */
@@ -110,7 +104,6 @@ export interface URange {
   /** 把区间首格写成富文本（官方 Builder 构造，自动补齐文档样式） */
   setRichTextValueForCell(value: unknown): URange;
   createFilter(): UFilter | null;
-  getValue(): unknown;
   setValue(value: unknown): URange;
   getA1Notation(): string;
   getRow(): number;
@@ -140,15 +133,6 @@ export interface URange {
   merge(options?: { defaultMerge?: boolean; isForceMerge?: boolean }): URange;
   /** 拆分本区间内所有合并单元格 */
   breakApart(): URange;
-  /** 本区间是否恰好是一个合并区域 */
-  isMerged(): boolean;
-  /** 本区间是否与某个合并区域重叠 */
-  isPartOfMerge(): boolean;
-  /**
-   * 本区间在**画布内**的像素矩形（不是视口坐标，换算到屏幕上要加容器 rect）。
-   * 用途：行 hover 高亮条带按真实绘制位置定位（自动含滚动 / 冻结 / 隐藏行 / 自定义行高）。
-   */
-  getCellRect(): DOMRect;
 }
 
 /** 工作表句柄（FWorksheet 的最小可用子集） */
@@ -202,9 +186,4 @@ export interface UApi {
   toggleDarkMode(dark: boolean): void;
   /** 整体替换主题（不合并）：传入 {...defaultTheme, gray:{...}, primary:{...}} 全量对象 */
   setTheme(theme: unknown): void;
-  /** 订阅 Univer 事件（事件名用 univerAPI.Event.* 的字符串，如 'CellClicked'） */
-  addEvent(
-    name: string,
-    cb: (params: { row?: number; column?: number; worksheet?: unknown; workbook?: unknown }) => void,
-  ): UDisposable;
 }

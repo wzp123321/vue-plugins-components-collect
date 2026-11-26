@@ -43,3 +43,6 @@
 - [x] 5.4 检查全局样式（`html.univer-normal-rem`、`.univer-popup`）随组件迁移后宿主形态与改造前一致，离开页面根字号恢复（挂载加类、卸载移除）
 - [x] 5.5 运行 `npm run check:components`、`npm run check:nav` 与 `npm run build`，确认无失效引用与构建错误（默认 4G 堆会 OOM，需 `NODE_OPTIONS=--max-old-space-size=8192` 才能完成）
 - [x] 5.6 底部汇总（行数/选中/错误/选区统计）迁入 `bi-fill-grid.vue`，保存按钮移至宿主页面顶部；组件内统计随 revision、校验与选区自动刷新，`.bfg-root` 接入 `bi-entry.less` 色板作用域
+- [x] 5.7 项目/项目分区列禁止手动改字：容器输入守卫按当前格拦截键盘与 cut，单格粘贴由 use-fill-paste 拒绝；双击选择器写入不受影响，destroy 补 paste.detach()
+- [x] 5.8 删除拆分后无人引用的旧 univer-entry 副本（useEntry*、schema、univer-types、7 个弹层组件等），仅保留 vxe/vtable 共用的 region-data.ts 与 RegionPickerDialog.vue；类型垫片迁入组件目录
+- [x] 5.9 合并重复实现：crossError 复用公共口径、dataFormat 换算单点、列操作合并、逐列校验与正则缓存共用、字段名与 picker 唯一性校验单点；修掉项目回显口径不一致
