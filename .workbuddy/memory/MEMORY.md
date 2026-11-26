@@ -33,6 +33,7 @@
 - CDP: headless=new 连 /json/list 的 page WS（非 /json/version）；Node fetch 走代理连不上127→用内置http；ws 从 node_modules/.pnpm/ws@*/... 加载；CSS:hover 骗不过→Input.dispatchMouseEvent。
 - 网络出口代理常 502/断，两条路试；git push 直连 `env -u *_proxy`。安全垫片静默断链 rm -rf 大目录→用 mv。bash /tmp=C:/Users/.../Temp。
 - **HTTPS 推 GitHub 本机必挂**（schannel "server closed abruptly" / CONNECT 502）；origin 已改 `git@github.com:wzp123321/vue-plugins-components-collect.git`（~/.ssh/config 走 ssh.github.com:443）。用远程 URL 直推后要 `git fetch` 补跟踪引用，否则 branch -vv 一直显示 ahead。
+- **沙箱内 `git push` 会静默失败**：输出为空但退出码 0，远程其实没更新；须用无沙箱隔离的 push（`dangerouslyDisableSandbox`），推完必用 `git ls-remote origin refs/heads/main` 与本地 HEAD 核对，别只信 exit code。
 - `npx lint-staged` 本机能跑通（老记录里的 wmic 拉黑已不复现）；提交失败先看暂存文件里的 eslint error，不是网络。
 
 ## 全仓 lint 硬约定
