@@ -1,0 +1,327 @@
+<!--
+  BI 填报表格（bi-fill-grid）—— 列配置抽屉
+  ============================================================================
+  按公共契约收敛配置项：字段名、物理字段名、六类列类型、必填、默认值（仅必填时）、
+  数值 dataFormat（整数 / 普通数值 / 百分比）、日期格式、下拉选项（编码 + 名称，最多 50 项）。
+  列宽不在这里设置：新增列用默认宽度，已有列沿用原值。
+  项目 / 项目分区列各只允许一列，已存在同类列时对应类型选项禁用。
+  设计态与填报态由宿主传入的 `structureEditable` 决定是否可打开；
+  已发布表单由 `locked` 锁定列类型与物理字段名。
+  ⚠️ 不出现 region / percent 类型芯片：百分比统一走「数值 + 数值格式」。
+  ============================================================================ -->
+<template>
+  <el-drawer
+    :model-value="visible"
+    :title="mode === 'add' ? '新增列' : '列设置'"
+    size="440px"
+    append-to-body
+    class="bfg-col-drawer"
+    @update:model-value="(v: boolean) => emit('update:visible', v)"
+  >
+    <el-form label-width="88px" label-position="left" class="bfg-col-form">
+      <el-form-item label="列名" required>
+        <el-input v-model="draft.label" maxlength="40" placeholder="请输入列名" />
+      </el-form-item>
+
+      <el-form-item label="物理字段名">
+        <el-input v-model="draft.field" :disabled="fieldLocked" placeholder="留空自动生成 col_N" />
+        <p v-if="pickerFixedField" class="bfg-col-tip">项目/项目分区列的物理字段名固定为 {{ pickerFixedField }}，不可修改</p>
+        <p v-else-if="locked" class="bfg-col-tip">表单已发布，物理字段名不可修改</p>
+      </el-form-item>
+
+      <el-form-item label="列类型">
+        <el-select v-model="draft.type" :disabled="typeLocked" class="bfg-col-full">
+          <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" :disabled="t.disabled" />
+        </el-select>
+        <p v-if="pickerFixedField" class="bfg-col-tip">项目/项目分区列的列类型固定，不可修改</p>
+        <p v-else-if="locked" class="bfg-col-tip">表单已发布，列类型不可修改</p>
+        <p v-if="pickerTypeHint" class="bfg-col-tip">{{ pickerTypeHint }}</p>
+      </el-form-item>
+
+      <el-form-item v-if="draft.type === 'number'" label="数值格式">
+        <el-select v-model="draft.dataFormat" class="bfg-col-full">
+          <el-option label="整数" value="integer" />
+          <el-option label="普通数值" value="decimal" />
+          <el-option label="百分比" value="percent" />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item v-if="draft.type === 'date'" label="日期格式">
+        <el-input v-model="draft.dateFormat" placeholder="YYYY-MM-DD" />
+      </el-form-item>
+
+      <el-form-item v-if="draft.type === 'select'" label="下拉选项">
+        <div class="bfg-options">
+          <div v-for="(opt, index) in draft.options" :key="index" class="bfg-option-row">
+            <el-input v-model="opt.code" maxlength="20" placeholder="编码" />
+            <el-input v-model="opt.name" placeholder="名称" />
+            <el-button size="small" @click="removeOption(index)">删除</el-button>
+          </div>
+          <div class="bfg-options-foot">
+            <el-button size="small" :disabled="draft.options.length >= MAX_OPTION_COUNT" @click="addOption">
+              + 添加选项
+            </el-button>
+            <span class="bfg-options-count">{{ draft.options.length }}/{{ MAX_OPTION_COUNT }}</span>
+          </div>
+        </div>
+      </el-form-item>
+
+      <el-form-item label="必填">
+        <el-checkbox v-model="draft.required">该列必填</el-checkbox>
+      </el-form-item>
+
+      <el-form-item v-if="draft.required" label="默认值">
+        <el-input v-model="draft.defaultValue" placeholder="仅作列配置记录，新增行不预填" />
+      </el-form-item>
+
+      <p v-if="formError || error" class="bfg-col-error">{{ formError || error }}</p>
+    </el-form>
+
+    <template #footer>
+      <div class="bfg-col-footer">
+        <el-button size="small" @click="emit('update:visible', false)">取消</el-button>
+        <el-button type="primary" size="small" @click="onSubmit">确定</el-button>
+      </div>
+    </template>
+  </el-drawer>
+</template>
+
+<script lang="ts" setup>
+import { computed, reactive, ref, watch } from 'vue';
+import { DEFAULT_DATE_FORMAT, MAX_OPTION_COUNT, OPTION_CODE_PATTERN, type ColDef, type ColType } from '../schema';
+import { PICKER_META } from '../project-data';
+import type { ColumnInput } from '../use-fill-ops';
+import type { FillOption } from '../../types';
+
+defineOptions({ name: 'BfgColumnSettingDrawer' });
+
+type FillNumberFormat = 'integer' | 'decimal' | 'percent';
+
+const props = withDefaults(
+  defineProps<{
+    visible: boolean;
+    mode?: 'add' | 'edit';
+    column?: ColDef | null;
+    nextField?: string;
+    /** 当前全部列定义：用于禁用已存在的同类项目 / 项目分区列 */
+    columns?: ColDef[];
+    /** 已发布表单：锁定列类型与物理字段名 */
+    locked?: boolean;
+    /** 结构操作失败原因（由组件回传，抽屉内展示，不弹全局提示） */
+    error?: string;
+  }>(),
+  { mode: 'add', column: null, nextField: '', columns: () => [], locked: false, error: '' },
+);
+
+const emit = defineEmits<{
+  (e: 'update:visible', value: boolean): void;
+  (e: 'submit', payload: { originalField: string | null; input: ColumnInput }): void;
+}>();
+
+const PUBLIC_TYPES: Array<{ value: ColType; label: string }> = [
+  { value: 'text', label: '文本' },
+  { value: 'number', label: '数值' },
+  { value: 'date', label: '日期' },
+  { value: 'select', label: '下拉选项' },
+  { value: 'project', label: '项目' },
+  { value: 'projectZone', label: '项目分区' },
+];
+
+const draft = reactive({
+  label: '',
+  field: '',
+  type: 'text' as ColType,
+  dataFormat: 'decimal' as FillNumberFormat,
+  required: false,
+  options: [] as FillOption[],
+  dateFormat: DEFAULT_DATE_FORMAT,
+  defaultValue: '',
+});
+const formError = ref('');
+
+/** 项目类列的物理字段固定（与 schema / use-fill-ops 同口径，这里只用于禁用与提示） */
+const pickerFieldOf = (type: ColType): string => {
+  if (type === 'project') return PICKER_META.project.idKey;
+  if (type === 'projectZone') return PICKER_META.projectZone.idKey;
+  return '';
+};
+const pickerFixedField = computed(() => pickerFieldOf(draft.type));
+const fieldLocked = computed(() => props.locked || !!pickerFixedField.value);
+const typeLocked = computed(
+  () => props.locked || (props.mode === 'edit' && !!props.column && !!pickerFieldOf(props.column.type)),
+);
+
+/** 项目 / 项目分区各只允许一列；判定口径与 use-fill-ops 的 pickerTaken 一致 */
+const isPickerTypeOption = (type: ColType) => type === 'project' || type === 'projectZone';
+const occupiedTypes = computed<Set<ColType>>(
+  () => new Set((props.columns ?? []).filter((c) => c.field !== props.column?.field).map((c) => c.type)),
+);
+const typeOptions = computed(() =>
+  PUBLIC_TYPES.map((t) => ({ ...t, disabled: isPickerTypeOption(t.value) && occupiedTypes.value.has(t.value) })),
+);
+const pickerTypeHint = computed(() => {
+  const labels = (['project', 'projectZone'] as const)
+    .filter((type) => occupiedTypes.value.has(type))
+    .map((type) => (type === 'project' ? '项目' : '项目分区'));
+  return labels.length ? `已有${labels.join('、')}列，对应类型不可重复添加` : '';
+});
+
+const addOption = () => {
+  if (draft.options.length >= MAX_OPTION_COUNT) return;
+  draft.options.push({ code: '', name: '' });
+};
+const removeOption = (index: number) => draft.options.splice(index, 1);
+
+const formatOf = (col: ColDef | null): FillNumberFormat => {
+  if (!col) return 'decimal';
+  if (col.type === 'percent') return 'percent';
+  return col.rules?.integer ? 'integer' : 'decimal';
+};
+
+const resetDraft = () => {
+  formError.value = '';
+  const col = props.column;
+  if (props.mode === 'edit' && col) {
+    draft.label = col.label;
+    draft.field = col.field;
+    draft.type = col.type === 'percent' ? 'number' : col.type;
+    draft.dataFormat = formatOf(col);
+    draft.required = !!col.required;
+    draft.options = (col.options ?? []).map((o) => ({ ...o }));
+    draft.dateFormat = col.dateFormat || DEFAULT_DATE_FORMAT;
+    draft.defaultValue = col.defaultValue == null ? '' : String(col.defaultValue);
+    return;
+  }
+  draft.label = '';
+  draft.field = props.nextField;
+  draft.type = 'text';
+  draft.dataFormat = 'decimal';
+  draft.required = false;
+  draft.options = [];
+  draft.dateFormat = DEFAULT_DATE_FORMAT;
+  draft.defaultValue = '';
+};
+
+watch(
+  () => [props.visible, props.mode, props.column] as const,
+  ([visible]) => {
+    if (visible) resetDraft();
+  },
+  { immediate: true },
+);
+
+/** 保存前校验：编码必填、唯一、仅字母数字下划线且不超 20 字符；名称必填；最多 50 项 */
+const optionError = (): string => {
+  if (draft.type !== 'select') return '';
+  if (!draft.options.length) return '请至少配置一个下拉选项';
+  if (draft.options.length > MAX_OPTION_COUNT) return `下拉选项最多 ${MAX_OPTION_COUNT} 项`;
+  const codes = new Set<string>();
+  for (let i = 0; i < draft.options.length; i += 1) {
+    const code = draft.options[i].code.trim();
+    const name = draft.options[i].name.trim();
+    if (!code) return `第 ${i + 1} 项编码不能为空`;
+    if (!OPTION_CODE_PATTERN.test(code)) return `第 ${i + 1} 项编码仅允许字母、数字、下划线，且不超过 20 个字符`;
+    if (codes.has(code)) return `第 ${i + 1} 项编码「${code}」重复`;
+    codes.add(code);
+    if (!name) return `第 ${i + 1} 项名称不能为空`;
+  }
+  return '';
+};
+
+const onSubmit = () => {
+  formError.value = '';
+  const label = draft.label.trim();
+  if (!label) {
+    formError.value = '请输入列名';
+    return;
+  }
+  const error = optionError();
+  if (error) {
+    formError.value = error;
+    return;
+  }
+  const isNumber = draft.type === 'number';
+  const options: FillOption[] | undefined =
+    draft.type === 'select'
+      ? draft.options.map((o) => ({ code: o.code.trim(), name: o.name.trim() }))
+      : undefined;
+  const defaultValue = draft.required ? draft.defaultValue.trim() : '';
+  const input: ColumnInput = {
+    // 项目类列的字段名由契约固定，忽略输入框里可能残留的自动名
+    field: pickerFixedField.value || draft.field.trim() || undefined,
+    label,
+    type: draft.type,
+    dataFormat: isNumber ? draft.dataFormat : undefined,
+    required: draft.required,
+    visible: props.mode === 'edit' ? props.column?.visible !== false : true,
+    options,
+    dateFormat: draft.type === 'date' ? draft.dateFormat.trim() || DEFAULT_DATE_FORMAT : undefined,
+    defaultValue: defaultValue || undefined,
+  };
+  emit('submit', { originalField: props.mode === 'edit' ? props.column?.field ?? null : null, input });
+};
+</script>
+
+<style lang="less" scoped>
+.bfg-col-form {
+  :deep(.el-form-item) {
+    margin-bottom: 14px;
+  }
+}
+
+.bfg-col-full {
+  width: 100%;
+}
+
+.bfg-options {
+  width: 100%;
+}
+
+.bfg-option-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+
+  .el-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .el-button {
+    flex: none;
+  }
+}
+
+.bfg-options-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bfg-options-count {
+  font-size: 12px;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.bfg-col-tip {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.bfg-col-error {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--el-color-danger, #f56c6c);
+}
+
+.bfg-col-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+</style>

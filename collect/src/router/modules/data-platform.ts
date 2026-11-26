@@ -16,6 +16,13 @@ const dataPlatformRoutes: RouteRecordRaw[] = [
     component: () => import('../../pages/data-platform/univer-entry/univer-entry.vue'),
   },
   {
+    path: '/data-platform-bi-fill-grid',
+    meta: {
+      name: 'BI 填报组件示例',
+    },
+    component: () => import('../../pages/data-platform/bi-fill-grid-demo/bi-fill-grid-demo.vue'),
+  },
+  {
     path: '/data-platform-report-showcase',
     meta: {
       name: '报表展示',

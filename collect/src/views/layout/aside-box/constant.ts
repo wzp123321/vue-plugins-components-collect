@@ -195,6 +195,7 @@ export const navGroups: NavGroup[] = [
           { path: '/vtable-sheet', label: 'vtable-sheet BI 数据录入' },
           { path: '/form-excel-data-entry-vxe', label: 'vxe-table BI 数据录入' },
           { path: '/data-platform-univer-entry', label: 'Univer BI 数据录入' },
+          { path: '/data-platform-bi-fill-grid', label: 'BI 填报组件示例' },
         ],
       },
       {
