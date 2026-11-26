@@ -8,14 +8,13 @@
 // ============================================================================
 import type { Ref } from 'vue';
 import {
-  HEADER_ROW,
   SHEET_COLUMN_COUNT,
   emptyValueFor,
   isBlank,
   isOptionType,
   isPickerType,
-  makeEmptyRecord,
   optionNames,
+  pickerFixedField,
   recordValueOf,
   removeRecordValue,
   resolveDataFormat,
@@ -26,10 +25,9 @@ import {
   type ColType,
   type CrossRule,
   type EntryRecord,
-} from './schema';
-import { PICKER_META } from './project-data';
+} from '../utils/schema';
 import type { FillSheet } from './use-fill-sheet';
-import type { FillError, FillNumberFormat, FillOption, FillValidationResult } from '../types';
+import type { FillError, FillNumberFormat, FillOption, FillValidationResult } from '../../types';
 
 /** 业务列上限（与网格物理列数一致；禁止静默截断） */
 export const MAX_FILL_COLUMNS = SHEET_COLUMN_COUNT;
@@ -53,13 +51,6 @@ export interface OpResult {
   message?: string;
 }
 
-/** 行标识通道：Univer 没有行对象，插入/删除行时由本层同步维护 rowId ⇄ 行号 */
-export interface FillRowIdentity {
-  ids: Ref<string[]>;
-  next: () => string;
-  ensure: (count: number) => void;
-}
-
 /** 列配置草稿（列抽屉回传） */
 export interface ColumnInput {
   field?: string;
@@ -79,7 +70,6 @@ export interface ColumnInput {
 export interface FillOpsOptions {
   sheetApi: FillSheet;
   defs: Ref<ColDef[]>;
-  rowIds: FillRowIdentity;
   /** 结构性变更后重下发（表头 / 列宽 / 验证 / 冻结 / 筛选） */
   rebuild: () => void;
   /** 已发布表单锁定列类型与物理字段名 */
@@ -105,74 +95,13 @@ const buildColDef = (input: ColumnInput, field: string): ColDef => {
 };
 
 export const useFillOps = (options: FillOpsOptions) => {
-  const { sheetApi, defs, rowIds, rebuild } = options;
+  const { sheetApi, defs, rebuild } = options;
   let colSeq = defs.value.length;
-
-  // ===================== 行操作 =====================
-  const appendRows = (count = 1): OpResult => {
-    const n = Math.max(1, Math.floor(count));
-    const records = sheetApi.readRecords(defs.value);
-    for (let i = 0; i < n; i += 1) records.push(makeEmptyRecord(defs.value));
-    sheetApi.writeRecords(defs.value, records);
-    for (let i = 0; i < n; i += 1) rowIds.ids.value.push(rowIds.next());
-    rebuild();
-    return { ok: true, message: `已新增 ${n} 行` };
-  };
-
-  /** 在活动行上方插入 N 行；无活动格时追加到末尾 */
-  const insertRowsAbove = (count = 1): OpResult => {
-    const n = Math.max(1, Math.floor(count));
-    const origin = sheetApi.selectionOrigin();
-    const records = sheetApi.readRecords(defs.value);
-    const at = origin ? Math.max(0, origin.row - HEADER_ROW - 1) : records.length;
-    const insertAt = Math.min(at, records.length);
-    const blanks = Array.from({ length: n }, () => makeEmptyRecord(defs.value));
-    records.splice(insertAt, 0, ...blanks);
-    sheetApi.writeRecords(defs.value, records);
-    rowIds.ids.value.splice(insertAt, 0, ...blanks.map(() => rowIds.next()));
-    rebuild();
-    return { ok: true, message: `已插入 ${n} 行` };
-  };
-
-  /** 在活动行下方插入 N 行；无活动格时追加到末尾 */
-  const insertRowsBelow = (count = 1): OpResult => {
-    const n = Math.max(1, Math.floor(count));
-    const origin = sheetApi.selectionOrigin();
-    const records = sheetApi.readRecords(defs.value);
-    const at = origin ? Math.max(0, origin.row - HEADER_ROW) : records.length;
-    const insertAt = Math.min(at, records.length);
-    const blanks = Array.from({ length: n }, () => makeEmptyRecord(defs.value));
-    records.splice(insertAt, 0, ...blanks);
-    sheetApi.writeRecords(defs.value, records);
-    rowIds.ids.value.splice(insertAt, 0, ...blanks.map(() => rowIds.next()));
-    rebuild();
-    return { ok: true, message: `已插入 ${n} 行` };
-  };
-
-  /** 删除选区覆盖的数据行（表头行永远不动） */
-  const deleteSelectedRows = (): OpResult => {
-    const origin = sheetApi.selectionOrigin();
-    if (!origin) return { ok: false, message: '请先框选要删除的行' };
-    const firstData = HEADER_ROW + 1;
-    const start = Math.max(origin.row, firstData);
-    const end = Math.min(origin.row + origin.rows - 1, sheetApi.lastRow());
-    if (end < start) return { ok: false, message: '选区内没有可删除的数据行' };
-    const count = end - start + 1;
-    const records = sheetApi.readRecords(defs.value);
-    records.splice(start - firstData, count);
-    sheetApi.writeRecords(defs.value, records);
-    rowIds.ids.value.splice(start - firstData, count);
-    rebuild();
-    return { ok: true, message: `已删除 ${count} 行` };
-  };
 
   // ===================== 列操作 =====================
   /** 项目 / 项目分区列只能各有一列（扁平行里分别占三个固定业务字段，多一列会互相覆盖） */
   const pickerTaken = (type: ColType, exceptField?: string): ColDef | undefined =>
     isPickerType(type) ? defs.value.find((d) => d.type === type && d.field !== exceptField) : undefined;
-
-  /** 项目类列的物理字段名固定（新增 / 插入列时同样不允许被 col_N 覆盖） */
-  const pickerFixedField = (type: ColType): string => (isPickerType(type) ? PICKER_META[type].idKey : '');
 
   /** 下一个可用的物理字段名（新增抽屉预填用；只读不占号） */
   const nextColumnField = (): string => `col_${colSeq + 1}`;
@@ -308,12 +237,6 @@ export const useFillOps = (options: FillOpsOptions) => {
     return { ok: true, message: '已删除该列' };
   };
 
-  const toggleColumnVisible = (field: string): OpResult => {
-    const def = defs.value.find((d) => d.field === field);
-    if (!def) return { ok: false, message: '列不存在' };
-    return updateColumn(field, { visible: !def.visible });
-  };
-
   // ===================== 列校验 =====================
   /** 列结构校验：列数上限、字段名重复、项目 / 分区列重复 */
   const validateColumns = (): FillValidationResult => {
@@ -340,18 +263,11 @@ export const useFillOps = (options: FillOpsOptions) => {
   };
 
   return {
-    appendRows,
-    insertRowsAbove,
-    insertRowsBelow,
-    deleteSelectedRows,
     addColumn,
     insertColumnAt,
     nextColumnField,
     updateColumn,
     removeColumn,
-    toggleColumnVisible,
     validateColumns,
   };
 };
-
-export type FillOps = ReturnType<typeof useFillOps>;

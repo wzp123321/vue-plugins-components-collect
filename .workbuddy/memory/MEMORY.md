@@ -5,6 +5,7 @@
 - 路由 `src/router/modules/*.ts`；页面 `src/pages/<类目>/<页面>/<页面>.vue`。
 - 侧边栏手工维护 `src/views/layout/aside-box/constant.ts` 的 navGroups；新增页须同时改路由+导航，提交前 `node scripts/check-nav-routes.mjs`。孤儿页归档 `collect/_archive/pages/`。
 - `te-*`（@tiansu）在用，别删。收录按场景建页。
+- 组件目录规范（CLAUDE.md 四件套）：`src/components/<name>/` 下 `index.ts` + 根 `types.ts` + `src/<name>.vue`；`src/` 内再按 `components/`（子组件）、`hooks/`（use-* 与逻辑 composable）、`utils/`（schema/常量/类型垫片）分层，不平铺。校验脚本在 `collect/scripts/`，不在仓根。
 
 ## 外壳与主题
 - 外壳 container.vue / aside-box.vue 用 `ai-*` 令牌，亮暗双模精致；主题由 useThemeStore 切 html.dark（默认深色）。

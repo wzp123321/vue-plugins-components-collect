@@ -56,8 +56,6 @@ export interface PickerMeta {
   searchPlaceholder: string;
   emptyText: string;
   currentLabel: string;
-  /** 弹「确定」时的必选提示 */
-  requiredHint: string;
 }
 
 export const PICKER_META: Record<PickerType, PickerMeta> = {
@@ -70,7 +68,6 @@ export const PICKER_META: Record<PickerType, PickerMeta> = {
     searchPlaceholder: '搜索项目名称 / 编码',
     emptyText: '没有匹配的项目',
     currentLabel: '已选项目',
-    requiredHint: '请先选择一个项目',
   },
   projectZone: {
     idKey: 'project_zone_id',
@@ -81,7 +78,6 @@ export const PICKER_META: Record<PickerType, PickerMeta> = {
     searchPlaceholder: '搜索分区名称 / 编码',
     emptyText: '没有匹配的项目分区',
     currentLabel: '已选分区',
-    requiredHint: '请先选择一个项目分区',
   },
 };
 

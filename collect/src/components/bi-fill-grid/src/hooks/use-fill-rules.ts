@@ -8,7 +8,7 @@
 // 位宽（整数 ≤10 位 / 小数 ≤4 位）属于「保存级规则」：只在 strict 档（validateRows）判定，
 // 实时标红与粘贴校验不参与，避免录入到一半就被打断。
 // ============================================================================
-import { computed, ref, type Ref } from 'vue';
+import { ref, type Ref } from 'vue';
 import {
   HEADER_ROW,
   cellReason,
@@ -21,10 +21,10 @@ import {
   sigValueOf,
   type ColDef,
   type EntryRecord,
-} from './schema';
+} from '../utils/schema';
 import type { FillSheet } from './use-fill-sheet';
-import { PICKER_META, pickerPlain } from './project-data';
-import type { FillError, FillValidationResult } from '../types';
+import { PICKER_META, pickerPlain } from '../utils/project-data';
+import type { FillError, FillValidationResult } from '../../types';
 
 /** 实时标红行数上限：超过后关闭录入过程校验，改由宿主提交时显式校验 */
 export const LIVE_VALIDATE_LIMIT = 3000;
@@ -68,7 +68,6 @@ export const useFillRules = (options: FillRulesOptions) => {
   const errors = ref<CellError[]>([]);
   /** 网格行号 → 该行已描红的单元格 A1 地址（行级校验时只复原这一行） */
   const markedByRow = new Map<number, string[]>();
-  const errorCount = computed(() => errors.value.length);
 
   const toPublic = (e: CellError): FillError => ({ rowId: e.rowId, fieldId: e.field, message: e.msg });
   const resultOf = (list: CellError[]): FillValidationResult => ({
@@ -254,25 +253,11 @@ export const useFillRules = (options: FillRulesOptions) => {
 
   const getErrors = (): FillError[] => errors.value.map(toPublic);
 
-  /** 跳转定位（组件内部用；对外不暴露） */
-  const focusFirst = (): boolean => {
-    const first = errors.value[0];
-    if (!first) return false;
-    sheetApi.sheet.value?.getRange(first.sheetRow, first.colIndex).activate();
-    return true;
-  };
-
   return {
-    errors,
-    errorCount,
     validateRows,
     revalidateRows,
     setErrors,
     clearErrors,
     getErrors,
-    clearMarks,
-    focusFirst,
   };
 };
-
-export type FillRules = ReturnType<typeof useFillRules>;

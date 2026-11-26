@@ -23,5 +23,5 @@ export {
   recordIsEmpty,
   toColDefs,
   toFillColumns,
-} from './src/schema';
-export type { ColDef, EntryRecord } from './src/schema';
+} from './src/utils/schema';
+export type { ColDef, EntryRecord } from './src/utils/schema';

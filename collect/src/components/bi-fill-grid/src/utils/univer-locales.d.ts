@@ -30,8 +30,3 @@ declare module '@univerjs/preset-sheets-data-validation/locales/zh-CN' {
   const locale: any;
   export default locale;
 }
-
-declare module '@univerjs/preset-sheets-conditional-formatting/locales/zh-CN' {
-  const locale: any;
-  export default locale;
-}

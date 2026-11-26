@@ -2,8 +2,8 @@
 // ============================================================================
 // 本文件职责：
 //   1. 定义录入台唯一的列模型 ColDef（类型/必填/校验规则/跨列规则/下拉选项/列宽/可见性）；
-//   2. 定义"表头行 + 数据行"到 Univer 网格行号的换算常量与工具；
-//   3. 提供示例数据生成器与值归一化工具（写入前/读取后统一口径）。
+//   2. 定义"表头行 + 数据行"的换算常量；
+//   3. 提供值归一化工具（写入前/读取后统一口径）。
 //
 // 在整体架构中的角色：对应 vxe 版 excel-data-entry-vxe/types.ts。
 //   Univer 自身持有单元格数据（画布表格是唯一真相源），本文件只描述"每列是什么"，
@@ -20,26 +20,17 @@
    保证三套 schema 对外暴露的类型名和语义一致，改口径只改一处。 */
 import {
   DEFAULT_DATE_FORMAT,
-  cloneRows,
   crossError,
   emptyValueFor,
-  formatDate,
   isBlank,
-  isMetaField,
-  isRealDate,
   normalizeDate,
   normalizePercentInput,
-  numOf,
   pad2,
   percentNumber,
-  renderDate,
-  round2,
   sigValueOf,
-  tsName,
   type BiColLike,
   type ColRule,
   type ColType,
-  type CrossKind,
   type CrossRule,
 } from '@/utils/bi-entry';
 /* 院区数据被 vxe / vtable 两套录入台直接引用，按设计留在原路径不动，组件反向引用 */
@@ -52,28 +43,10 @@ import {
   pickerPlain,
   type PickerType,
 } from './project-data';
-import type { FillColumn, FillNumberFormat, FillOption } from '../types';
+import type { FillColumn, FillNumberFormat, FillOption } from '../../types';
 
-export type { ColRule, ColType, CrossKind, CrossRule };
-export {
-  DEFAULT_DATE_FORMAT,
-  cloneRows,
-  crossError,
-  emptyValueFor,
-  formatDate,
-  isBlank,
-  isMetaField,
-  isRealDate,
-  normalizeDate,
-  normalizePercentInput,
-  numOf,
-  pad2,
-  percentNumber,
-  renderDate,
-  round2,
-  sigValueOf,
-  tsName,
-};
+export type { ColRule, ColType, CrossRule };
+export { DEFAULT_DATE_FORMAT, crossError, emptyValueFor, isBlank, normalizePercentInput, sigValueOf };
 
 /**
  * 单列定义（录入台列结构的原子单元）。
@@ -104,12 +77,8 @@ export const DEFAULT_DATA_ROWS = 100;
  * 取值与全局 --bi-head-bg（亚灰 #f7f8fa）一致，保证三套录入台表头同色。
  */
 export const HEADER_BG_LIGHT = '#f7f8fa';
-/** 数据行下标（0-based）→ 网格行号 */
-export const toSheetRow = (dataIndex: number): number => dataIndex + HEADER_ROW + 1;
-/** 网格行号 → 数据行下标（表头行返回 -1） */
-export const toDataIndex = (sheetRow: number): number => sheetRow - HEADER_ROW - 1;
 
-export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区', percent: '百分比', project: '项目', projectZone: '项目分区' };
+export const typeLabel: Record<ColType, string> = { text: '文本', number: '数值', select: '下拉选项', date: '日期', region: '院区', percent: '百分比', project: '项目', projectZone: '项目分区' };
 
 /** 网格最大行数（建表时一次性给足，避免边录边扩行触发重排） */
 export const SHEET_ROW_COUNT = 20000;
@@ -127,13 +96,6 @@ export const HEADER_ROW_HEIGHT = 40;
 export const ENTRY_FONT_SIZE = 12.5;
 /** 表头下边框色：数据区与表头之间的一条实线分隔 */
 export const HEADER_BORDER_COLOR = '#e3e6ec';
-
-// 压测/示例数据字典（与 vxe 版保持一致，便于横向对比两种实现的性能表现）
-export const DEPARTMENTS = ['研发', '市场', '财务', '人事', '运营'];
-export const STATUSES = ['在职', '试用期', '离职'];
-export const SURNAMES = ['王', '李', '张', '刘', '陈', '杨', '赵', '黄', '周', '吴', '徐', '孙', '胡', '朱', '高', '林', '何', '郭', '马', '罗'];
-export const GIVEN = ['伟', '芳', '娜', '秀英', '敏', '静', '丽', '强', '磊', '军', '洋', '勇', '艳', '杰', '娟', '涛', '明', '超', '霞', '平', '刚', '燕'];
-export const CITIES = ['北京', '上海', '广州', '深圳', '杭州', '成都', '武汉', '南京', '西安', '苏州'];
 
 /** 日期列存储口径：一律 YYYY-MM-DD（显示与校验都以此为准） */
 export const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -238,43 +200,6 @@ export const DEFAULT_COLS: ColDef[] = [
   { field: 'col_2', label: '列2', type: 'text', width: 120, visible: true },
   { field: 'col_3', label: '列3', type: 'text', width: 120, visible: true },
 ];
-
-/**
- * 生成 n 条真实感示例记录。
- * 离职员工才填离职日期，给"入职 ≤ 离职"这条跨列规则提供真实数据面。
- */
-export const genSampleRecords = (n: number, defs: ColDef[] = DEFAULT_COLS): EntryRecord[] => {
-  const list: EntryRecord[] = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const name = SURNAMES[i % SURNAMES.length] + GIVEN[(i * 3) % GIVEN.length];
-    const age = 22 + (i % 40);
-    const department = DEPARTMENTS[i % DEPARTMENTS.length];
-    const year = 2018 + (i % 8);
-    const month = 1 + (i % 12);
-    const day = 1 + ((i * 5) % 27);
-    const joinDate = `${year}-${pad2(month)}-${pad2(day)}`;
-    const status = STATUSES[i % STATUSES.length];
-    const leaveDate = status === '离职' ? `${year + 2}-${pad2(month)}-${pad2(day)}` : '';
-    const raw: EntryRecord = {
-      name,
-      age,
-      completion: `${(i * 7) % 101}%`,
-      department,
-      joinDate,
-      leaveDate,
-      status,
-      remark: CITIES[i % CITIES.length],
-    };
-    const rec = makeEmptyRecord(defs);
-    defs.forEach((d) => {
-      setRecordValue(rec, d, d.field in raw ? raw[d.field] : emptyValueFor(d));
-    });
-    list[i] = rec;
-  }
-  return list;
-};
-
-
 
 // ===================== 单元格值契约 =====================
 /**
@@ -558,12 +483,12 @@ export const fromCellValue = (d: ColDef, v: unknown, display?: string): unknown 
  *   - region / percent 等扩展类型原样透传（内部兼容，不进列设置的类型可选项）
  *   - 空列名、已停用列直接过滤，不渲染
  */
-/** 项目类列的物理字段固定：project → project_id、projectZone → project_zone_id */
-const fixedFieldOf = (type: ColType, field: string): string => {
-  if (type === 'project') return PICKER_META.project.idKey;
-  if (type === 'projectZone') return PICKER_META.projectZone.idKey;
-  return field;
-};
+/** 项目类列的固定物理字段名（项目 → project__id、项目分区 → project_zone_id）；非项目列返回空串 */
+export const pickerFixedField = (type: ColType): string =>
+  isPickerType(type) ? PICKER_META[type].idKey : '';
+
+/** 落定物理字段名：项目类列用固定字段，其余保留传入 field */
+const fixedFieldOf = (type: ColType, field: string): string => pickerFixedField(type) || field;
 
 /**
  * 公共 dataFormat → 内部列类型 + 规则。
@@ -603,7 +528,7 @@ export const toColDefs = (columns: FillColumn[]): ColDef[] =>
     });
 
 /** ColDef 的数值格式 → 公共 dataFormat（非数值列返回 undefined） */
-const numberFormatOf = (d: ColDef): FillColumn['dataFormat'] => {
+export const numberFormatOf = (d: ColDef): FillColumn['dataFormat'] => {
   if (d.type === 'percent') return 'percent';
   if (d.type !== 'number') return undefined;
   return d.rules?.integer ? 'integer' : 'decimal';

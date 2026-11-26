@@ -12,7 +12,7 @@
 // ============================================================================
 import { computed, nextTick, ref, watch } from 'vue';
 import { LocationInformation, Search } from '@element-plus/icons-vue';
-import { PICKER_META, PICKER_TREES, pickerNodeValue, pickerPlain, type PickerNode, type PickerType, type PickerValue } from '../project-data';
+import { PICKER_META, PICKER_TREES, pickerLeaves, pickerNodeValue, pickerPlain, type PickerNode, type PickerType, type PickerValue } from '../utils/project-data';
 
 defineOptions({ name: 'FillPickerDialog' });
 
@@ -39,16 +39,7 @@ const meta = computed(() => PICKER_META[props.type]);
 const treeData = computed(() => PICKER_TREES[props.type]);
 
 /** 叶子总数（标题上展示规模） */
-const LEAF_COUNT = computed(() => {
-  let n = 0;
-  const walk = (nodes: PickerNode[]): void =>
-    nodes.forEach((x) => {
-      if (x.children?.length) walk(x.children);
-      else n += 1;
-    });
-  walk(treeData.value);
-  return n;
-});
+const LEAF_COUNT = computed(() => pickerLeaves(props.type).length);
 
 const currentId = computed(() => pickerPlain(selected.value)[meta.value.idKey] ?? '');
 

@@ -13,9 +13,9 @@
 //   - 组件不弹任何全局提示，拒绝原因通过 onReject 回调交给宿主自行展示。
 // ============================================================================
 import { onBeforeUnmount, type Ref } from 'vue';
-import { HEADER_ROW, cellReason, isPickerType, type ColDef } from './schema';
+import { HEADER_ROW, cellReason, isPickerType, type ColDef } from '../utils/schema';
 import type { FillSheet } from './use-fill-sheet';
-import type { FillPasteRejectedPayload } from '../types';
+import type { FillPasteRejectedPayload } from '../../types';
 
 export interface FillPasteOptions {
   sheetApi: FillSheet;

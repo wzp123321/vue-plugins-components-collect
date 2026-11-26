@@ -2,9 +2,9 @@
 // ============================================================================
 // 本文件职责：
 //   1. 创建与销毁 Univer 实例（OSS presets：core + sort + filter + find-replace +
-//      data-validation + conditional-formatting，不含任何 @univerjs-pro/* 商业包）；
+//      data-validation，不含任何 @univerjs-pro/* 商业包）；
 //   2. 把"列定义 + 记录数组"写进画布表格（表头行 + 数据行），以及把整表读回成记录数组；
-//   3. 按列定义下发数据验证（下拉/数字区间）与条件格式（数值列数据条）；
+//   3. 按列定义下发数据验证（下拉/数字区间）与列格式（文本/数值格式）；
 //   4. 暴露选区信息（A1/尺寸/值矩阵）、命令执行信号（脏值重算触发）、明暗主题切换。
 //
 // 在整体架构中的角色：对应 vxe 版的 useGridCore + useGridColumns + useCellSelection 的底座部分。
@@ -14,14 +14,13 @@
 // 关键约定（踩坑记录）：
 //   - Univer 实例绝不能被 Vue 响应式代理（会引发渲染异常与性能问题），只存普通变量；
 //   - 类型走本目录 univer-types.ts 的最小声明面（原因见该文件头注释）；
-//   - 表头占网格第 0 行，数据从第 1 行开始，行号换算统一走 schema 的 toSheetRow / toDataIndex；
+//   - 表头占网格第 0 行，数据从第 1 行开始（HEADER_ROW + 1）；
 //   - 数据验证按列区间下发（不是逐格），区间按"当前数据行数 + 余量"给，结构变化后必须重下发；
 //   - 脏标记没有行对象可挂，改用"命令执行 → 去抖 → 与基线快照逐格比对"，见页面层 recomputeDirty。
 // ============================================================================
 import { ref, shallowRef } from 'vue';
-import { DataValidationRenderMode, createUniver, ICommandService, IConfigService, LocaleType, mergeLocales, defaultTheme } from '@univerjs/presets';
+import { DataValidationRenderMode, createUniver, IConfigService, LocaleType, mergeLocales, defaultTheme } from '@univerjs/presets';
 import {
-  IMenuManagerService,
   SHEETS_NUMFMT_PLUGIN_CONFIG_KEY,
   SHEETS_UI_PLUGIN_CONFIG_KEY,
   UniverSheetsCorePreset,
@@ -35,8 +34,6 @@ import { UniverSheetsFindReplacePreset } from '@univerjs/preset-sheets-find-repl
 import UniverFindReplaceZhCN from '@univerjs/preset-sheets-find-replace/locales/zh-CN';
 import { UniverSheetsDataValidationPreset } from '@univerjs/preset-sheets-data-validation';
 import UniverDataValidationZhCN from '@univerjs/preset-sheets-data-validation/locales/zh-CN';
-import { UniverSheetsConditionalFormattingPreset } from '@univerjs/preset-sheets-conditional-formatting';
-import UniverConditionalFormattingZhCN from '@univerjs/preset-sheets-conditional-formatting/locales/zh-CN';
 import '@univerjs/preset-sheets-core/lib/index.css';
 import {
   DEFAULT_DATA_ROWS,
@@ -61,9 +58,11 @@ import {
   toCellValue,
   type ColDef,
   type EntryRecord,
-} from './schema';
-import { isPickerValue, type PickerType, type PickerValue } from './project-data';
-import type { UApi, UIRange, USheet, UWorkbook } from './univer-types';
+} from '../utils/schema';
+import { isPickerValue, type PickerType, type PickerValue } from '../utils/project-data';
+import { useUniverMenu } from './univer-menu';
+import type { FillSelection } from '../../types';
+import type { UApi, UIRange, USheet, UWorkbook } from '../utils/univer-types';
 
 /**
  * Univer 主题：整体替换（ThemeService 不合并，必须全量透传 official defaultTheme）。
@@ -109,14 +108,6 @@ const buildUniverTheme = () => {
   };
 };
 
-/** 选区快照：状态栏与批量操作的作用域来源 */
-export interface SelectionInfo {
-  a1: string;
-  rows: number;
-  cols: number;
-  values: unknown[][];
-}
-
 /** 命令执行后的去抖间隔（ms）：一次粘贴会连发多条命令，去抖后再重算统计与校验 */
 const COMMAND_DEBOUNCE_MS = 260;
 
@@ -127,239 +118,6 @@ const COMMAND_DEBOUNCE_MS = 260;
  * 位移超过该阈值即视为拖拽，不当作"点了这个单元格"（页面据此决定要不要弹院区选择框）。
  */
 const CLICK_SLOP_PX = 4;
-
-/**
- * 右键菜单瘦身：三处位置（行头 / 内容区 / 表头）统一裁剪。
- *
- * ⚠️ Univer 1.3 的菜单配置按「菜单项 id」**全局**生效：同 id 出现在多个位置会一起隐藏，
- *    没有按位置（行头 / 内容区 / 表头）过滤的公开配置。
- *    好在本轮三处要保留的项互不冲突，被砍的共享项（选择性复制 / 选择性粘贴 / 清除 /
- *    保护行列 / 转换为数字）在三处也都不需要，所以一份全局配置即可。
- *
- * 三处保留：
- *   · 行头：复制 / 剪切 / 粘贴 / 在上方插入 xx 行 / 在下方插入 xx 行 / 删除选中行
- *   · 内容区：复制 / 剪切 / 粘贴 / 插入 → 在上方插入行 / 删除 → 删除选中行、删除选中列
- *   · 表头：复制 / 剪切 / 粘贴 / 在左侧、右侧插入 xx 列 / 删除选中列
- *
- * ⚠️ 与实际需求的差异来自 Univer 1.3 菜单本身没有对应项（不是漏配）：
- *   1. 内容区没有「在下方插入行」（只有插入子菜单里的「在上方插入行」）；
- *   2. 表头只有列操作，没有行操作（「在下方插入行」「删除选中行」在表头不存在）。
- */
-const HIDDEN_CONTEXT_MENU_CONFIG: Record<string, { hidden: boolean }> = {
-  // 三处都不需要
-  'sheet.menu.copy-special': { hidden: true }, // 选择性复制
-  'sheet.menu.paste-special': { hidden: true }, // 选择性粘贴
-  'sheet.menu.clear-selection': { hidden: true }, // 清除
-  'sheet.contextMenu.text-to-number': { hidden: true }, // 转换为数字
-  'sheet.contextMenu.permission': { hidden: true }, // 保护行列
-
-  // 行头独有：隐藏行 / 显示隐藏行 / 适合数据 / 冻结 / 行高
-  'sheet.command.hide-row-confirm': { hidden: true },
-  'sheet.command.set-selected-rows-visible': { hidden: true },
-  'sheet.command.set-row-is-auto-height': { hidden: true },
-  'sheet.row-header-menu.sheet-frozen': { hidden: true },
-  'sheet.command.set-row-height': { hidden: true },
-
-  // 内容区独有：插入列 / 单元格右移下移 / 删除后左移上移 / 冻结 / 排序（sort preset 注入）
-  'sheet.command.insert-col-before': { hidden: true },
-  'sheet.command.insert-range-move-right-confirm': { hidden: true },
-  'sheet.command.insert-range-move-down-confirm': { hidden: true },
-  'sheet.command.delete-range-move-left-confirm': { hidden: true },
-  'sheet.command.delete-range-move-up-confirm': { hidden: true },
-  'sheet.menu.sheet-frozen': { hidden: true },
-  'sheet.menu.sheets-sort-ctx': { hidden: true },
-
-  // 表头独有：隐藏列 / 显示隐藏列 / 列宽 / 自动列宽 / 冻结
-  'sheet.command.hide-col-confirm': { hidden: true },
-  'sheet.command.set-selected-cols-visible': { hidden: true },
-  'sheet.command.set-worksheet-col-width': { hidden: true },
-  'sheet.command.set-col-auto-width': { hidden: true },
-  'sheet.column-header-menu.sheet-frozen': { hidden: true },
-};
-
-/** 插入行命令 id（@univerjs/sheets 内部常量，未从包入口导出） */
-const INSERT_ROW_COMMAND_ID = 'sheet.command.insert-row';
-/** 删除行命令 id（同上） */
-const REMOVE_ROW_COMMAND_ID = 'sheet.command.remove-row';
-/** 表头「在左侧插入列」命令 id（同上） */
-const INSERT_MULTI_COLS_LEFT_COMMAND_ID = 'sheet.command.insert-multi-cols-before';
-/** 表头「在右侧插入列」命令 id（同上） */
-const INSERT_MULTI_COLS_RIGHT_COMMAND_ID = 'sheet.command.insert-multi-cols-right';
-/** Direction.UP 的枚举值（core 未在公开类型里导出 Direction） */
-const INSERT_DIRECTION_UP = 0;
-/**
- * 两个插入列菜单项去掉数量输入框后的固定文案。
- * 本页一次只插 1 列，数量对用户没有意义，菜单上只需说明插在左侧还是右侧。
- * （官方 locale 只有「在左侧插入列」，没有右侧对应 key，这里直接写中文，经 LocaleService.t
- *   解析不到 key 会原样返回。）
- */
-const SINGLE_COLUMN_MENU_TITLES: Record<string, string> = {
-  [INSERT_MULTI_COLS_LEFT_COMMAND_ID]: '在左侧插入列',
-  [INSERT_MULTI_COLS_RIGHT_COMMAND_ID]: '在右侧插入列',
-};
-
-/** 表头「删除选中列」命令 id（同上） */
-const REMOVE_COL_CONFIRM_COMMAND_ID = 'sheet.command.remove-col-confirm';
-
-/** ContextMenuPosition / ContextMenuGroup 的枚举值（@univerjs/ui 内部常量，未从包入口导出） */
-const CTX_MENU_ROOT = 'contextMenu';
-const CTX_MAIN_AREA = 'contextMenu.mainArea';
-const CTX_COL_HEADER = 'contextMenu.colHeader';
-const CTX_ROW_HEADER = 'contextMenu.rowHeader';
-const CTX_QUICK_GROUP = 'contextMenu.quick';
-const CTX_LAYOUT_GROUP = 'contextMenu.layout';
-
-/** 复用行头那套原生菜单项 id：插入行带 xx 数量输入框，删除行自带「删整行」语义 */
-const INSERT_ROWS_ABOVE_MENU_ID = 'sheet.command.insert-multi-rows-above';
-const INSERT_ROWS_AFTER_MENU_ID = 'sheet.command.insert-multi-rows-after';
-const REMOVE_ROW_CONFIRM_MENU_ID = 'sheet.command.remove-row-confirm';
-
-/** CommandService 中本文件用到的部分，避免依赖 @univerjs/core 的完整类型 */
-interface CommandServiceLike {
-  hasCommand: (id: string) => boolean;
-  unregisterCommand: (id: string) => void;
-  registerCommand: (command: unknown) => unknown;
-}
-
-/** 行操作命令的参数（只关心方向与起始行） */
-interface RowCommandParams {
-  direction?: number;
-  range?: { startRow?: number };
-}
-
-/**
- * 给已注册命令包一层前置守卫。
- * Univer 1.3 没有公开的命令拦截 API，只能先取原实现、注销、再注册一个带守卫的包装：
- * shouldBlock 返回 true 时直接返回 false，命令不执行；其余情况原样透传给原实现。
- *
- * ⚠️ CommandService 没有公开读取已注册命令的入口，这里用 Reflect 取内部 `_commandRegistry`。
- *    版本固定在 Univer 1.3，升级时若内部字段改名需要同步调整。
- */
-const guardCommand = (
-  commandService: CommandServiceLike | undefined,
-  commandId: string,
-  shouldBlock: (params: RowCommandParams) => boolean,
-) => {
-  if (!commandService?.hasCommand(commandId)) return;
-  const registry = Reflect.get(commandService, '_commandRegistry') as
-    | { getCommand: (id: string) => [Record<string, unknown>] | null }
-    | undefined;
-  const originalCommand = registry?.getCommand(commandId)?.[0];
-  const originalHandler = originalCommand && Reflect.get(originalCommand, 'handler');
-  if (!originalCommand || typeof originalHandler !== 'function') return;
-  const handler = originalHandler as (accessor: unknown, params: unknown) => unknown;
-  commandService.unregisterCommand(commandId);
-  commandService.registerCommand({
-    ...originalCommand,
-    handler: async (accessor: unknown, params: RowCommandParams) => {
-      if (shouldBlock(params ?? {})) return false;
-      return handler(accessor, params);
-    },
-  });
-};
-
-/** MenuManagerService 中本文件用到的部分 */
-interface MenuManagerLike {
-  menuChanged$?: { subscribe: (fn: () => void) => { unsubscribe: () => void } };
-}
-
-/** 菜单项工厂：入参是 injector accessor，返回菜单项描述 */
-type MenuItemFactoryLike = (accessor: unknown) => Record<string, unknown>;
-
-/** 已经包过的工厂（menuChanged$ 会多次触发，靠它避免重复包装） */
-const patchedMenuFactories = new WeakSet<object>();
-
-/**
- * 表头右键「在左侧 / 右侧插入 xx 列」：把数量输入框改成固定文案（固定 1 列，禁止修改）。
- *
- * ⚠️ 为什么不能走菜单 config：Univer 1.3 的菜单 config 只支持覆盖 type/icon/title/tooltip
- *    与 hidden/disabled/activated，改不了 label —— 而数量输入框（MenuItemInput）就挂在 label 上。
- *    只能替换菜单项自己的 menuItemFactory：返回项去掉 label 后渲染层只画 title 一行纯文本，
- *    不再渲染输入框；value$ / disabled$ / hidden$ 原样保留，可点击性与显隐判断不变。
- *    真正插入仍由 guardCommand 拦下来走「打开列设置抽屉」的业务链路（一次 1 列）。
- *
- * ⚠️ `_menu` 是 MenuManagerService 的内部结构（与 guardCommand 取 _commandRegistry 同一处理思路），
- *    版本固定在 Univer 1.3，升级时若字段改名需要同步调整。
- */
-const patchInsertColumnMenu = (menuManager: MenuManagerLike) => {
-  const walk = (record: unknown) => {
-    if (!record || typeof record !== 'object') return;
-    Object.entries(record as Record<string, unknown>).forEach(([key, value]) => {
-      if (!value || typeof value !== 'object') return;
-      const node = value as Record<string, unknown>;
-      const title = SINGLE_COLUMN_MENU_TITLES[key];
-      const factory = node.menuItemFactory;
-      if (title && typeof factory === 'function' && !patchedMenuFactories.has(factory)) {
-        const original = factory as MenuItemFactoryLike;
-        const patched: MenuItemFactoryLike = (accessor) => {
-          const item = { ...original(accessor) };
-          delete item.label;
-          item.title = title;
-          return item;
-        };
-        patchedMenuFactories.add(patched);
-        node.menuItemFactory = patched;
-      }
-      walk(value);
-    });
-  };
-  walk(Reflect.get(menuManager as object, '_menu'));
-};
-
-/** 菜单树节点：MenuManagerService._menu 的原始结构（只做结构裁剪，不解释内部语义） */
-type MenuTreeNode = Record<string, unknown>;
-
-/**
- * 单元格 / 表头右键菜单按业务清单裁剪（其余分组整组移除）：
- *   单元格：复制 / 剪切 / 粘贴 + 在上方插入 xx 行 + 在下方插入 xx 行 + 删除选中行
- *   表头：  复制 / 剪切 / 粘贴 + 在左侧插入列 + 在右侧插入列 + 删除选中列
- *
- * ⚠️ 菜单 config 只能按菜单项 id 全局显隐，区分不了「单元格」与「表头」，所以只能改 _menu 原始节点：
- *    - 单元格区原本没有「在下方插入行」，从行头那套节点复制过来（自带 xx 数量输入框，保留可编辑）；
- *    - 复制过来的节点与行头共用同一个 menuItemFactory，命令仍是原生插行 / 删行，表头守卫照常生效。
- *
- * 幂等：menuChanged$ 每次触发都会重跑，预设事后塞进来的分组（排序等）会被再次清掉。
- */
-const rebuildContextMenus = (menuManager: MenuManagerLike) => {
-  const root = Reflect.get(menuManager as object, '_menu') as MenuTreeNode | undefined;
-  const positions = root?.[CTX_MENU_ROOT] as MenuTreeNode | undefined;
-  if (!positions) return;
-  const mainArea = positions[CTX_MAIN_AREA] as MenuTreeNode | undefined;
-  const colHeader = positions[CTX_COL_HEADER] as MenuTreeNode | undefined;
-  const rowHeader = positions[CTX_ROW_HEADER] as MenuTreeNode | undefined;
-  if (!mainArea || !colHeader || !rowHeader) return;
-  const mainLayout = mainArea[CTX_LAYOUT_GROUP] as MenuTreeNode | undefined;
-  const colLayout = colHeader[CTX_LAYOUT_GROUP] as MenuTreeNode | undefined;
-  const rowLayout = rowHeader[CTX_LAYOUT_GROUP] as MenuTreeNode | undefined;
-  if (!mainLayout || !colLayout || !rowLayout) return;
-
-  const keepOnly = (node: MenuTreeNode, keys: string[]) => {
-    Object.keys(node).forEach((key) => {
-      if (!keys.includes(key)) delete node[key];
-    });
-  };
-  // 除 Quick（复制/剪切/粘贴）与 Layout 外，其余分组（格式 / 冻结 / 权限 / 排序…）整组移除
-  const keepQuickAndLayout = (position: MenuTreeNode) => {
-    Object.keys(position).forEach((key) => {
-      if (key !== 'order' && key !== CTX_QUICK_GROUP && key !== CTX_LAYOUT_GROUP) delete position[key];
-    });
-  };
-  const borrow = (target: MenuTreeNode, source: MenuTreeNode, id: string, order: number) => {
-    const node = source[id] as MenuTreeNode | undefined;
-    if (node) target[id] = { ...node, order };
-  };
-
-  // 单元格：复制/剪切/粘贴 + 插入行（上/下，带 xx 数量输入）+ 删除选中行
-  keepQuickAndLayout(mainArea);
-  keepOnly(mainLayout, ['order']);
-  borrow(mainLayout, rowLayout, INSERT_ROWS_ABOVE_MENU_ID, 0);
-  borrow(mainLayout, rowLayout, INSERT_ROWS_AFTER_MENU_ID, 1);
-  borrow(mainLayout, rowLayout, REMOVE_ROW_CONFIRM_MENU_ID, 2);
-
-  // 表头：复制/剪切/粘贴 + 在左侧/右侧插入列 + 删除选中列
-  keepQuickAndLayout(colHeader);
-  keepOnly(colLayout, ['order', INSERT_MULTI_COLS_LEFT_COMMAND_ID, INSERT_MULTI_COLS_RIGHT_COMMAND_ID, REMOVE_COL_CONFIRM_COMMAND_ID]);
-};
 
 /**
  * 创建并托管 Univer 实例。
@@ -387,31 +145,13 @@ export const useFillSheet = () => {
    * 再读当前选区左上角那一格。不依赖 Univer 内部事件时序，也天然排除拖选 / 拖填充柄。
    */
   let cellPickCb: ((params: { row: number; column: number }) => void) | null = null;
-  /**
-   * "表头右键要插入列"的订阅者（页面用它打开新增列抽屉，并在指定下标插入业务列）。
-   *
-   * ⚠️ 不能直接放行 Univer 原生的插入列命令：原生插列只改网格列，`defs` 不变，
-   *    表头 / 列宽 / 数据验证 / 导出与网格列随即全部错位。这里拦下命令，改由页面走
-   *    「新增列 → 在 defs 指定下标插入」这条业务链路（见 use-fill-ops.ts 的 insertColumnAt）。
-   */
-  let columnInsertCb: ((params: { index: number }) => void) | null = null;
-  /**
-   * "表头右键要删除列"的订阅者（页面用它走业务链路删列，同步 defs）。
-   *
-   * ⚠️ 同插入列：原生删列只删网格列，`defs` 不变，表头 / 列宽 / 验证 / 导出会集体错位，
-   *    所以拦下命令交回组件业务链路（use-fill-ops.ts 的 removeColumn）。
-   */
-  let columnDeleteCb: ((params: { start: number; count: number }) => void) | null = null;
-  /** 插入行：原生命令照常执行，执行前回调通知组件同步 rowId（返回 true 表示拦截命令） */
-  let rowInsertCb: ((params: { startRow: number; count: number; direction: number }) => boolean) | null = null;
-  /** 删除行：同上，执行前回调通知组件清理 rowId */
-  let rowDeleteCb: ((params: { startRow: number; count: number }) => boolean) | null = null;
-
   const ready = ref(false);
   const sheet = shallowRef<USheet | null>(null);
-  const selection = ref<SelectionInfo | null>(null);
+  const selection = ref<FillSelection | null>(null);
   /** 命令执行计数：每有数据/结构变更自增一次，供上层用 watch 触发重算 */
   const revision = ref(0);
+  /** 右键菜单裁剪与命令守卫：回调由上层注册，install 在建表后调用 */
+  const menu = useUniverMenu(() => sheet.value, () => selection.value);
 
   /**
    * 松手认定成"点击"后，把这次点中的格报给订阅者。
@@ -432,8 +172,6 @@ export const useFillSheet = () => {
   };
 
   let commandTimer: number | null = null;
-  /** 菜单变更订阅：插入列菜单项需要在每次菜单合并后重新打补丁（见 patchInsertColumnMenu） */
-  let menuPatchSub: { unsubscribe: () => void } | null = null;
   const bumpRevision = () => {
     if (commandTimer) window.clearTimeout(commandTimer);
     commandTimer = window.setTimeout(() => {
@@ -491,56 +229,6 @@ export const useFillSheet = () => {
     pointerStart = null;
   };
 
-  /**
-   * 表头插入列的目标下标（0-based，对应 defs 下标）。
-   * after=true 取选区右边界之后，否则取选区左边界。
-   * 表头右键会把整列选中，选区即"右键的那一列"；无选区时退化到活动单元格。
-   */
-  const currentColumnInsertIndex = (after: boolean): number => {
-    const ws = sheet.value;
-    const sel = selection.value;
-    if (ws && sel) {
-      const col = ws.getRange(sel.a1).getColumn();
-      return after ? col + sel.cols : col;
-    }
-    const base = ws?.getActiveCell()?.getColumn() ?? 0;
-    return after ? base + 1 : base;
-  };
-
-  /** 订阅"表头右键插入列"（左/右插入都走这里）；重复调用会覆盖旧订阅 */
-  const onInsertColumnRequest = (cb: (params: { index: number }) => void) => {
-    columnInsertCb = cb;
-  };
-
-  /** 订阅"右键插入行"：组件用它同步 rowId 并按形态决定是否拦截；原生插入行为照旧 */
-  const onInsertRowRequest = (cb: (params: { startRow: number; count: number; direction: number }) => boolean) => {
-    rowInsertCb = cb;
-  };
-
-  /** 订阅"右键删除行"：组件用它清理 rowId 并按形态决定是否拦截；原生删除行为照旧 */
-  const onDeleteRowRequest = (cb: (params: { startRow: number; count: number }) => boolean) => {
-    rowDeleteCb = cb;
-  };
-
-  /**
-   * 表头右键「删除选中列」的目标范围（0-based，对应 defs 下标）。
-   * 表头右键会整列选中，选区列数与起始列就是用户要删的列；无选区时退化为活动单元格单列。
-   */
-  const currentSelectedColumns = (): { start: number; count: number } | null => {
-    const ws = sheet.value;
-    const sel = selection.value;
-    if (ws && sel) {
-      return { start: ws.getRange(sel.a1).getColumn(), count: sel.cols };
-    }
-    const base = ws?.getActiveCell()?.getColumn();
-    return base === undefined ? null : { start: base, count: 1 };
-  };
-
-  /** 订阅"表头右键删除列"；重复调用会覆盖旧订阅 */
-  const onDeleteColumnRequest = (cb: (params: { start: number; count: number }) => void) => {
-    columnDeleteCb = cb;
-  };
-
   /** 初始化：挂载容器，实例化 Univer 并创建空工作簿 */
   const init = (container: HTMLElement) => {
     if (univerInstance) return;
@@ -558,7 +246,6 @@ export const useFillSheet = () => {
           UniverFilterZhCN,
           UniverFindReplaceZhCN,
           UniverDataValidationZhCN,
-          UniverConditionalFormattingZhCN,
         ),
       },
       presets: [
@@ -573,7 +260,6 @@ export const useFillSheet = () => {
         // showSearchOnDropdown：搜索框在 SelectList 里是 autoFocus 的，会抢走键盘焦点，
         //   把"直接打字改值"变成"筛选选项"，而本页下拉列只有 3~5 个候选，用不上。
         UniverSheetsDataValidationPreset({ showEditOnDropdown: false, showSearchOnDropdown: false }),
-        UniverSheetsConditionalFormattingPreset(),
       ],
     });
     univerInstance = univer as unknown as { dispose: () => void };
@@ -614,79 +300,8 @@ export const useFillSheet = () => {
       { merge: true },
     );
     configService?.setConfig(SHEETS_NUMFMT_PLUGIN_CONFIG_KEY, { disableTextFormatAlert: true }, { merge: true });
-    // 右键菜单瘦身：'menu' 是 @univerjs/ui 的菜单配置 key（未导出常量），
-    // 由 MenuManagerService 在构建菜单时读取（行头 / 单元格 / 表头三种位置都走它）。
-    // 同样必须等建表、插件注册完成后再写，写法同上。
-    configService?.setConfig('menu', HIDDEN_CONTEXT_MENU_CONFIG, { merge: true });
-
-    /*
-     * 插入列菜单项：数量固定 1、不可编辑（本页一次只插一列，点菜单是打开列设置抽屉）。
-     * 菜单是在插件注册 / 每次 mergeMenu 时才进 MenuManagerService 的 _menu，createUniver 返回时
-     * 可能还是空的，所以先立即打一次补丁，再订阅 menuChanged$ 在后续变更后重打（幂等，见 WeakSet）。
-     */
-    const menuManager = injectorGetter?.call(univer)?.get(IMenuManagerService) as unknown as
-      | MenuManagerLike
-      | undefined;
-    const applyContextMenuPatch = () => {
-      if (!menuManager) return;
-      // 先裁剪树（单元格/表头只留业务清单），再改插入列的文案（节点被裁剪后仍是同一批工厂）
-      rebuildContextMenus(menuManager);
-      patchInsertColumnMenu(menuManager);
-    };
-    applyContextMenuPatch();
-    menuPatchSub = menuManager?.menuChanged$?.subscribe(applyContextMenuPatch) ?? null;
-
-    /*
-     * 表头行保护：表头固定占网格第 0 行（HEADER_ROW），
-     *   · 在表头上方插入行会把表头挤到下一行；
-     *   · 删除选中行若包含表头行会直接删掉表头；
-     * 两者都会让 readRecords / 数据验证 / 条件格式按 row 0 取表头的逻辑全部错位。
-     * 这里给插入行、删除行命令各加一道守卫，命中表头行时命令不执行（菜单点了也不生效）。
-     * 只拦「向上插入到表头」和「删除范围包含表头」，数据行之间的插入 / 删除不受影响。
-     */
-    const commandService = injectorGetter?.call(univer)?.get(ICommandService) as CommandServiceLike | undefined;
-    guardCommand(commandService, INSERT_ROW_COMMAND_ID, (params) => {
-      const startRow = params.range?.startRow ?? HEADER_ROW;
-      if (params.direction === INSERT_DIRECTION_UP && startRow <= HEADER_ROW) return true;
-      // Univer 的命令参数类型只声明了 startRow，多行插入时可能带 endRow，这里按实际结构取
-      const range = params.range as { startRow?: number; endRow?: number } | undefined;
-      const count = range?.endRow !== undefined ? range.endRow - startRow + 1 : 1;
-      return rowInsertCb?.({ startRow, count, direction: params.direction ?? 1 }) ?? false;
-    });
-    guardCommand(commandService, REMOVE_ROW_COMMAND_ID, (params) => {
-      const startRow = params.range?.startRow;
-      if (startRow !== undefined && startRow <= HEADER_ROW) return true;
-      const safeStart = startRow ?? HEADER_ROW + 1;
-      const range = params.range as { startRow?: number; endRow?: number } | undefined;
-      const count = range?.endRow !== undefined ? range.endRow - safeStart + 1 : 1;
-      return rowDeleteCb?.({ startRow: safeStart, count }) ?? false;
-    });
-    /*
-     * 表头「在左侧 / 右侧插入列」：拦下原生插列，改走业务链路（打开新增列抽屉，在 defs 指定下标插入）。
-     * 原生命令只插入网格列、不同步 defs，放行会让表头/列宽/验证/导出全部错位。
-     * 没有订阅者时不拦截，保持原生行为（避免"点了没反应"）。
-     */
-    guardCommand(commandService, INSERT_MULTI_COLS_LEFT_COMMAND_ID, () => {
-      if (!columnInsertCb) return false;
-      columnInsertCb({ index: currentColumnInsertIndex(false) });
-      return true;
-    });
-    guardCommand(commandService, INSERT_MULTI_COLS_RIGHT_COMMAND_ID, () => {
-      if (!columnInsertCb) return false;
-      columnInsertCb({ index: currentColumnInsertIndex(true) });
-      return true;
-    });
-    /*
-     * 表头「删除选中列」：同样拦下原生删列，交回业务链路删 defs（见 use-fill-ops.ts 的 removeColumn）。
-     * 没有订阅者时不拦截，保持原生行为。
-     */
-    guardCommand(commandService, REMOVE_COL_CONFIRM_COMMAND_ID, () => {
-      if (!columnDeleteCb) return false;
-      const picked = currentSelectedColumns();
-      if (!picked) return false;
-      columnDeleteCb(picked);
-      return true;
-    });
+    // 右键菜单裁剪与命令守卫（见 univer-menu.ts）：建表、插件注册完成后再装
+    menu.install({ injector: injectorGetter?.call(univer), configService });
 
     // 选区变化：刷新状态栏（A1 地址 / 尺寸 / 值矩阵）
     workbook.onSelectionChange((ranges) => {
@@ -717,18 +332,13 @@ export const useFillSheet = () => {
       window.clearTimeout(commandTimer);
       commandTimer = null;
     }
-    menuPatchSub?.unsubscribe();
-    menuPatchSub = null;
+    menu.dispose();
     containerEl?.removeEventListener('pointerdown', onPointerDown, true);
     window.removeEventListener('pointerup', onPointerUp, true);
     window.removeEventListener('pointercancel', onPointerCancel, true);
     containerEl = null;
     pointerStart = null;
     cellPickCb = null;
-    columnInsertCb = null;
-    columnDeleteCb = null;
-    rowInsertCb = null;
-    rowDeleteCb = null;
     univerInstance?.dispose();
     univerInstance = null;
     apiInstance = null;
@@ -764,9 +374,6 @@ export const useFillSheet = () => {
         .catch(() => undefined);
     }
   };
-
-  /** Facade API 出口：查找替换等少数能力需要直接调 univerAPI（没有对应的 sheet 方法） */
-  const getApi = (): UApi | null => apiInstance;
 
   /** 当前已有数据的最大行号（0-based，含表头）；无数据返回 -1 */
   const lastRow = (): number => sheet.value?.getLastRow() ?? -1;
@@ -841,15 +448,6 @@ export const useFillSheet = () => {
     return changed;
   };
 
-  /** 读单列的值（用于唯一性/统计等只需一列的场景） */
-  const readColumn = (colIndex: number): unknown[] => {
-    const ws = sheet.value;
-    const rows = dataRowCount();
-    if (!ws || rows <= 0) return [];
-    const matrix = ws.getRange(HEADER_ROW + 1, colIndex, rows, 1).getValues();
-    return matrix.map((row) => row[0]);
-  };
-
   // ===================== 单元格点击订阅与院区列读写 =====================
   /**
    * 订阅"用户点中了某一格"（row / column 均为 0-based）。
@@ -878,27 +476,6 @@ export const useFillSheet = () => {
   };
 
   /**
-   * 读某个普通文本单元格（下拉列点击时用于回显当前值）。
-   * 走 getValues 只拿 v，与 setCellText 对称。
-   */
-  const getCellText = (row: number, col: number): string => {
-    const ws = sheet.value;
-    if (!ws) return '';
-    const v = ws.getRange(row, col).getValues()[0]?.[0];
-    return v === null || v === undefined ? '' : String(v);
-  };
-
-  /**
-   * 写某个普通文本单元格（下拉列由点击弹层回填时用）。
-   * 传空串表示清空；不碰 custom，避免把院区那种带业务对象的单元格写坏。
-   */
-  const setCellText = (row: number, col: number, text: string) => {
-    const ws = sheet.value;
-    if (!ws) return;
-    ws.getRange(row, col).setValue(text);
-  };
-
-  /**
    * UniverSheetsFilterPreset 只注册了筛选能力，漏斗按钮由 SheetsFilterRenderController
    * 在 filterModel 有 range 时才绘制；本页隐藏了 ribbon（header:false / toolbar:false），
    * 没有官方的「开关筛选」菜单，所以必须主动 createFilter() 建筛选区。
@@ -916,12 +493,6 @@ export const useFillSheet = () => {
   const ensureFilter = () => {
     const ws = sheet.value;
     if (!ws) return;
-    /*
-     * ⚠️ 范围上界必须跟着网格行数走：按 SHEET_ROW_COUNT 建会抛
-     *    "Range is out of bounds"（createFilter 会校验 range 是否落在网格行/列内）。
-     *    空表连 createFilter 的最小范围（endRow > startRow）都不满足，直接不建，
-     *    数据 / 列变化后由组件 applyChrome 统一重下发。
-     */
     const rowCount = Math.max(HEADER_ROW + 1, ws.getMaxRows());
     const existing = ws.getFilter();
     if (existing) {
@@ -1113,8 +684,7 @@ export const useFillSheet = () => {
    *     （1.3.0 只有 ARROW/CUSTOM 才画，不传等同于 CUSTOM —— 早期"挂规则就整列常驻箭头"
    *     是把默认渲染模式当成了唯一形态，于是干脆不挂规则、改用自研弹层；
    *     另注意它是数值枚举，传字符串 'TEXT' 会被静默忽略、照样画箭头）。
-   *     平时单元格与普通文本格一模一样；聚焦（点中）时由页面调 showOptionDropdown()
-   *     主动弹出原生选项列表，选完自动收起。
+   *     平时单元格与普通文本格一模一样；进入编辑态时由 Univer 原生弹出选项列表，选完自动收起。
    *   - showErrorMessage 置 false：非法值照常写入、不弹 Univer 自己的错误框，
    *     红框仍由行级校验（use-fill-rules.ts）统一负责，避免两套校验口径打架。
    * 区间按"数据行数 + 余量"给，避免每格一条规则把模型撑爆。
@@ -1157,68 +727,6 @@ export const useFillSheet = () => {
       colRange.setDataValidation(null);
     });
   };
-
-  /**
-   * 弹出某格的原生数据验证下拉（必须该格挂着 LIST 规则）。
-   * 由页面在"点中下拉列单元格"时调用；命令本身不检查 renderMode、也不要求进入编辑态，
-   * 弹层锚在该单元格下方，选中后 Univer 直接写值（SetRangeValuesCommand）并收起。
-   * 命令是幂等的：同一格重复下发不会闪一下再开（handler 里先比对 activeDropdown 位置）。
-   */
-  const showOptionDropdown = (row: number, column: number): void => {
-    const api = apiInstance;
-    const ws = sheet.value;
-    const wb = workbookRef;
-    if (!api || !ws || !wb) return;
-    // 命令失败只会导致"点了没弹层"，不影响数据，故吞掉异常（无 catch 会变成 unhandled rejection）
-    api
-      .executeCommand('sheet.operation.show-data-validation-dropdown', {
-        unitId: wb.getId(),
-        subUnitId: ws.getSheetId(),
-        row,
-        column,
-      })
-      .catch(() => undefined);
-  };
-
-  /**
-   * 条件格式：数值列数据条（对应 vxe 版的"数据条"色阶）。
-   * 先按当前数据算出 min/max 再下发，避免用固定区间导致长条全都顶满。
-   */
-  const applyDataBars = (defs: ColDef[], on: boolean) => {
-    const ws = sheet.value;
-    if (!ws) return;
-    // 每次重下发前先清掉本页下发的全部规则（规则由本页统一管理）
-    ws.getConditionalFormattingRules().forEach((r) => {
-      if (r.cfId) ws.deleteConditionalFormattingRule(r.cfId);
-    });
-    if (!on) return;
-    const rows = dataRowCount();
-    if (rows <= 0) return;
-    defs.forEach((d, i) => {
-      if (d.type !== 'number') return;
-      const nums = readColumn(i)
-        .map((v) => Number(v))
-        .filter((n) => Number.isFinite(n));
-      if (!nums.length) return;
-      const min = Math.min(...nums);
-      const max = Math.max(...nums);
-      const rule = ws
-        .newConditionalFormattingRule()
-        .setDataBar({
-          min: { type: 'num', value: min },
-          max: { type: 'num', value: max },
-          positiveColor: '#2b5cf6',
-          nativeColor: '#f56c6c',
-          isShowValue: true,
-        })
-        .setRanges([ws.getRange(HEADER_ROW + 1, i, Math.min(rows, 2000), 1).getRange()])
-        .build();
-      ws.addConditionalFormattingRule(rule);
-    });
-  };
-
-  /** 活动单元格（名称框语义） */
-  const activeCellA1 = (): string => sheet.value?.getActiveCell()?.getA1Notation() ?? '—';
 
   /**
    * 把选区收到指定单元格。
@@ -1272,63 +780,6 @@ export const useFillSheet = () => {
     }
   };
 
-  /**
-   * A1 地址 → 网格列索引（0-based）；解析失败返回 -1。
-   * 用途：点列标会整列选中（A1 形如 "C:C"），上层据此打开该列的配置抽屉。
-   */
-  const columnOfA1 = (a1: string): number => {
-    const ws = sheet.value;
-    if (!ws || !a1) return -1;
-    try {
-      return ws.getRange(a1).getColumn();
-    } catch {
-      return -1;
-    }
-  };
-
-  /** 当前选区覆盖的合并区域数量（状态栏展示用） */
-  const mergeCount = (): number => sheet.value?.getMergeData().length ?? 0;
-
-  /**
-   * 合并当前选区。
-   *
-   * 三条硬约束（都来自"表头 + 数据行"这套模型）：
-   *   1. 必须跨 ≥2 行或 ≥2 列，单格合并无意义；
-   *   2. 不许碰表头行（HEADER_ROW）——表头被合并后 writeHeader 会把列名写进缝里；
-   *   3. 不许跨"表头 / 数据"边界——那样数据行第一行会被吞进表头块。
-   * 另外合并后只有左上角保留值，其余格读出来是空 → readRecords 会读到空字段，
-   * 所以合并前的数据必须由调用方确认（本函数只管几何，不替用户判断业务合理性）。
-   */
-  const mergeSelection = (): { ok: boolean; msg: string } => {
-    const ws = sheet.value;
-    const sel = selection.value;
-    if (!ws || !sel) return { ok: false, msg: '请先框选要合并的区域' };
-    const range = ws.getRange(sel.a1).getRange();
-    const spansRows = range.endRow - range.startRow >= 1;
-    const spansCols = range.endColumn - range.startColumn >= 1;
-    if (!spansRows && !spansCols) return { ok: false, msg: '至少选择 2 个单元格' };
-    if (range.startRow <= HEADER_ROW) return { ok: false, msg: '表头行不允许合并（列名会被吞掉）' };
-    // defaultMerge=false 会让 Univer 弹原生确认框（问"是否只保留左上角"），这里已由业务侧提示，直接 true
-    ws.getRange(sel.a1).merge({ defaultMerge: true, isForceMerge: true });
-    return { ok: true, msg: `已合并 ${sel.a1}` };
-  };
-
-  /** 拆掉本表全部合并（对应 vxe 版"取消合并（清除全部）"） */
-  const clearAllMerges = (): number => {
-    const ws = sheet.value;
-    if (!ws) return 0;
-    const list = ws.getMergeData();
-    if (!list.length) return 0;
-    // 逐个 breakApart：Univer 的 breakApart 只处理"本区间内"的合并，
-    // 直接对每个已合并区域调用最省事，也避免整表 breakApart 把数据行一起扫一遍。
-    list.forEach((r) => r.breakApart());
-    return list.length;
-  };
-
-  /** 撤销 / 重做：走 Univer 命令栈（含数据验证、格式、填充分布等全部变更） */
-  const undo = () => apiInstance?.undo();
-  const redo = () => apiInstance?.redo();
-
   /** 当前选区左上角 + 尺寸（无选区时退化到活动单元格） */
   const selectionOrigin = (): { row: number; col: number; rows: number; cols: number } | null => {
     const sel = selection.value;
@@ -1350,21 +801,17 @@ export const useFillSheet = () => {
     init,
     destroy,
     setDark,
-    getApi,
     lastRow,
     dataRowCount,
     readRecords,
-    readColumn,
     normalizePercentCells,
     onCellClick,
-    onInsertColumnRequest,
-    onDeleteColumnRequest,
-    onInsertRowRequest,
-    onDeleteRowRequest,
+    onInsertColumnRequest: menu.onInsertColumnRequest,
+    onDeleteColumnRequest: menu.onDeleteColumnRequest,
+    onInsertRowRequest: menu.onInsertRowRequest,
+    onDeleteRowRequest: menu.onDeleteRowRequest,
     getPickerValue,
     setPickerCell,
-    setCellText,
-    getCellText,
     ensureFilter,
     writeHeader,
     writeRecords,
@@ -1372,19 +819,10 @@ export const useFillSheet = () => {
     applyColumnVisibility,
     applyColumnFormats,
     applyDataValidation,
-    showOptionDropdown,
-    applyDataBars,
     applyFreeze,
-    activeCellA1,
     focusCell,
     clearSelection,
-    columnOfA1,
-    mergeCount,
-    mergeSelection,
-    clearAllMerges,
     selectionOrigin,
-    undo,
-    redo,
   };
 };
 

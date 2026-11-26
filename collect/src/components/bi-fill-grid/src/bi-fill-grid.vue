@@ -58,6 +58,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   DEFAULT_DATA_ROWS,
   HEADER_ROW,
+  isBlank,
   isOptionType,
   isPickerType,
   makeEmptyRecord,
@@ -70,14 +71,15 @@ import {
   toFillColumns,
   type ColDef,
   type EntryRecord,
-} from './schema';
-import { useFillSheet } from './use-fill-sheet';
-import { useFillOps, type ColumnInput } from './use-fill-ops';
-import { useFillPaste } from './use-fill-paste';
-import { LIVE_VALIDATE_LIMIT, useFillRules } from './use-fill-rules';
+} from './utils/schema';
+import { useFillSheet } from './hooks/use-fill-sheet';
+import { useFillOps, type ColumnInput } from './hooks/use-fill-ops';
+import { useFillPaste } from './hooks/use-fill-paste';
+import { useInputGuards } from './hooks/use-input-guards';
+import { LIVE_VALIDATE_LIMIT, useFillRules } from './hooks/use-fill-rules';
 import ColumnSettingDrawer from './components/column-setting-drawer.vue';
 import FillPickerDialog from './components/picker-dialog.vue';
-import type { PickerType, PickerValue } from './project-data';
+import type { PickerType, PickerValue } from './utils/project-data';
 import type {
   FillCellDblClickPayload,
   FillColumn,
@@ -228,7 +230,7 @@ const toPublicRow = (rec: EntryRecord, rowId: string): FillRow => {
   defs.value.forEach((d) => {
     if (!isOptionType(d.type)) return;
     const value = row[d.field];
-    if (value === undefined || value === null || value === '') return;
+    if (isBlank(value)) return;
     row[d.field] = optionCodeOfName(d, value) ?? value;
   });
   return row;
@@ -239,7 +241,7 @@ const toSheetRecord = (row: FillRow): EntryRecord => {
   defs.value.forEach((d) => {
     if (!isOptionType(d.type)) return;
     const value = record[d.field];
-    if (value === undefined || value === null || value === '') return;
+    if (isBlank(value)) return;
     record[d.field] = optionNameOfCode(d, value) ?? value;
   });
   return record;
@@ -268,7 +270,7 @@ const selectionStats = computed(() => {
   const sel = selection.value;
   if (!sel) return null;
   const nums = sel.values.flat().reduce<number[]>((acc, v) => {
-    if (v === null || v === undefined || v === '') return acc;
+    if (isBlank(v)) return acc;
     const n = Number(v);
     if (Number.isFinite(n)) acc.push(n);
     return acc;
@@ -314,16 +316,20 @@ const runLiveValidation = () => {
   emitValidationChange(rules.getErrors());
 };
 
+/** 数据/结构变更后的统一收尾：重下发外观、清旧错误、重置校验基线、同步行数状态 */
+const afterDataChanged = (rowsChanged = false) => {
+  rowIdentity.ensure(sheetApi.dataRowCount());
+  applyChrome();
+  rules.clearErrors();
+  resetLiveBaseline();
+  syncSummaryRows();
+  if (rowsChanged) emitRowsChange();
+};
+
 const ops = useFillOps({
   sheetApi,
   defs,
-  rowIds: rowIdentity,
-  rebuild: () => {
-    rowIdentity.ensure(sheetApi.dataRowCount());
-    applyChrome();
-    rules.clearErrors();
-    resetLiveBaseline();
-  },
+  rebuild: () => afterDataChanged(),
   isTypeLocked: () => lockColumnType.value,
 });
 
@@ -336,12 +342,9 @@ const paste = useFillPaste({
 
 const seedRecords = (records: EntryRecord[]) => {
   sheetApi.writeRecords(defs.value, records);
-  applyChrome();
   rowIds.value = ensureRowIds(records.length);
-  resetLiveBaseline();
-  syncSummaryRows();
   // 程序化装载也算数据变化：宿主据此拿到行数 / 内容，不用猜初始化时机
-  emitRowsChange();
+  afterDataChanged(true);
 };
 
 const seedEmptyRows = () => {
@@ -356,10 +359,7 @@ const syncColumns = (columns: FillColumn[]) => {
   defs.value = toColDefs(columns);
   if (!sheetApi.ready.value) return;
   sheetApi.writeRecords(defs.value, previous);
-  applyChrome();
-  rules.clearErrors();
-  resetLiveBaseline();
-  syncSummaryRows();
+  afterDataChanged();
 };
 
 const setColumns = (columns: FillColumn[]) => syncColumns(columns);
@@ -368,11 +368,7 @@ const setData = (rows: FillRow[]) => {
   const records: EntryRecord[] = rows.map(toSheetRecord);
   sheetApi.writeRecords(defs.value, records);
   rowIds.value = ensureRowIds(records.length, rows.map((r) => r.rowId));
-  applyChrome();
-  rules.clearErrors();
-  resetLiveBaseline();
-  syncSummaryRows();
-  emitRowsChange();
+  afterDataChanged(true);
 };
 
 const reset = () => seedEmptyRows();
@@ -549,67 +545,18 @@ watch(
 );
 
 // ===================== 输入守卫（查看态 + 项目/分区列） =====================
-/*
- * Univer OSS 1.3 没有工作表级只读权限 API（无 setSheetEditPermission / protection），
- * 只能在容器捕获层拦下"会改数据或弹菜单"的输入。两种场景共用一套监听，handler 内按当前格判断：
- *   1. 查看态：拦 dblclick / cut / paste / contextmenu / 可打印键与删除键，选区与滚动仍可用；
- *   2. 填报态的项目/分区列：只拦键盘改字与 cut（单格粘贴由 use-fill-paste 拦截），
- *      dblclick 与右键必须放行——前者打开选择器，后者要能插入/删除行。
- * 监听在挂载时一次性装上、卸载时移除，避免形态切换时反复装卸。
- */
-const READONLY_BLOCKED_KEYS = new Set(['Delete', 'Backspace', 'Enter', 'F2']);
-let guardedEl: HTMLElement | null = null;
-
-const blockEvent = (e: Event) => {
-  e.preventDefault();
-  e.stopPropagation();
-};
-
-/** 当前活动格是否为项目/项目分区列（这两类只能由选择器写入） */
-const activeCellIsPicker = (): boolean => {
-  const origin = sheetApi.selectionOrigin();
-  if (!origin) return false;
-  const def = defs.value[origin.col];
-  return !!def && isPickerType(def.type);
-};
-
-const onCanvasKeydown = (e: KeyboardEvent) => {
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (canEditCell.value && !activeCellIsPicker()) return;
-  if (e.key.length === 1 || READONLY_BLOCKED_KEYS.has(e.key)) blockEvent(e);
-};
-const onCanvasCut = (e: Event) => {
-  if (!canEditCell.value || activeCellIsPicker()) blockEvent(e);
-};
-const onReadOnlyDblClick = (e: Event) => {
-  if (!canEditCell.value) blockEvent(e);
-};
-const onReadOnlyPaste = (e: Event) => {
-  if (!canEditCell.value) blockEvent(e);
-};
-const onReadOnlyContextMenu = (e: Event) => {
-  if (!canEditCell.value) blockEvent(e);
-};
-
-const attachInputGuards = () => {
-  const el = containerRef.value;
-  if (!el || guardedEl) return;
-  el.addEventListener('keydown', onCanvasKeydown, true);
-  el.addEventListener('cut', onCanvasCut, true);
-  el.addEventListener('dblclick', onReadOnlyDblClick, true);
-  el.addEventListener('paste', onReadOnlyPaste, true);
-  el.addEventListener('contextmenu', onReadOnlyContextMenu, true);
-  guardedEl = el;
-};
-const detachInputGuards = () => {
-  if (!guardedEl) return;
-  guardedEl.removeEventListener('keydown', onCanvasKeydown, true);
-  guardedEl.removeEventListener('cut', onCanvasCut, true);
-  guardedEl.removeEventListener('dblclick', onReadOnlyDblClick, true);
-  guardedEl.removeEventListener('paste', onReadOnlyPaste, true);
-  guardedEl.removeEventListener('contextmenu', onReadOnlyContextMenu, true);
-  guardedEl = null;
-};
+// 逻辑见 use-input-guards.ts：查看态拦全部改数据输入，项目 / 分区列只拦键盘改字与 cut；
+// dblclick / 右键对这两类列放行（前者开选择器，后者插删行），由 hook 内按回调判断。
+const inputGuards = useInputGuards({
+  getContainer: () => containerRef.value,
+  canEditCell: () => canEditCell.value,
+  isPickerCell: () => {
+    const origin = sheetApi.selectionOrigin();
+    if (!origin) return false;
+    const def = defs.value[origin.col];
+    return !!def && isPickerType(def.type);
+  },
+});
 
 // ===================== 主题 =====================
 /** 站点 dark 类变化 → Univer 切换自身主题（Univer 不读 html.dark） */
@@ -620,7 +567,7 @@ let themeObserver: MutationObserver | null = null;
 
 // ===================== 生命周期 =====================
 const destroy = () => {
-  detachInputGuards();
+  inputGuards.detach();
   paste.detach();
   containerRef.value?.removeEventListener('dblclick', onCanvasDblClick);
   themeObserver?.disconnect();
@@ -642,7 +589,7 @@ onMounted(async () => {
   themeObserver = new MutationObserver(syncTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   seedEmptyRows();
-  attachInputGuards();
+  inputGuards.attach();
 });
 
 onBeforeUnmount(() => {

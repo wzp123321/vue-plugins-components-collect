@@ -25,7 +25,7 @@
 
       <el-form-item label="物理字段名">
         <el-input v-model="draft.field" :disabled="fieldLocked" placeholder="留空自动生成 col_N" />
-        <p v-if="pickerFixedField" class="bfg-col-tip">项目/项目分区列的物理字段名固定为 {{ pickerFixedField }}，不可修改</p>
+        <p v-if="fixedFieldOfDraft" class="bfg-col-tip">项目/项目分区列的物理字段名固定为 {{ fixedFieldOfDraft }}，不可修改</p>
         <p v-else-if="locked" class="bfg-col-tip">表单已发布，物理字段名不可修改</p>
       </el-form-item>
 
@@ -33,7 +33,7 @@
         <el-select v-model="draft.type" :disabled="typeLocked" class="bfg-col-full">
           <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" :disabled="t.disabled" />
         </el-select>
-        <p v-if="pickerFixedField" class="bfg-col-tip">项目/项目分区列的列类型固定，不可修改</p>
+        <p v-if="fixedFieldOfDraft" class="bfg-col-tip">项目/项目分区列的列类型固定，不可修改</p>
         <p v-else-if="locked" class="bfg-col-tip">表单已发布，列类型不可修改</p>
         <p v-if="pickerTypeHint" class="bfg-col-tip">{{ pickerTypeHint }}</p>
       </el-form-item>
@@ -88,14 +88,22 @@
 
 <script lang="ts" setup>
 import { computed, reactive, ref, watch } from 'vue';
-import { DEFAULT_DATE_FORMAT, MAX_OPTION_COUNT, OPTION_CODE_PATTERN, type ColDef, type ColType } from '../schema';
-import { PICKER_META } from '../project-data';
-import type { ColumnInput } from '../use-fill-ops';
-import type { FillOption } from '../../types';
+import {
+  DEFAULT_DATE_FORMAT,
+  MAX_OPTION_COUNT,
+  OPTION_CODE_PATTERN,
+  isPickerType,
+  numberFormatOf,
+  pickerFixedField,
+  typeLabel,
+  type ColDef,
+  type ColType,
+} from '../utils/schema';
+import type { ColumnInput } from '../hooks/use-fill-ops';
+import type { FillNumberFormat, FillOption } from '../../types';
 
 defineOptions({ name: 'BfgColumnSettingDrawer' });
 
-type FillNumberFormat = 'integer' | 'decimal' | 'percent';
 
 const props = withDefaults(
   defineProps<{
@@ -118,14 +126,9 @@ const emit = defineEmits<{
   (e: 'submit', payload: { originalField: string | null; input: ColumnInput }): void;
 }>();
 
-const PUBLIC_TYPES: Array<{ value: ColType; label: string }> = [
-  { value: 'text', label: '文本' },
-  { value: 'number', label: '数值' },
-  { value: 'date', label: '日期' },
-  { value: 'select', label: '下拉选项' },
-  { value: 'project', label: '项目' },
-  { value: 'projectZone', label: '项目分区' },
-];
+const PUBLIC_TYPES: Array<{ value: ColType; label: string }> = (
+  ['text', 'number', 'date', 'select', 'project', 'projectZone'] as ColType[]
+).map((value) => ({ value, label: typeLabel[value] }));
 
 const draft = reactive({
   label: '',
@@ -139,30 +142,24 @@ const draft = reactive({
 });
 const formError = ref('');
 
-/** 项目类列的物理字段固定（与 schema / use-fill-ops 同口径，这里只用于禁用与提示） */
-const pickerFieldOf = (type: ColType): string => {
-  if (type === 'project') return PICKER_META.project.idKey;
-  if (type === 'projectZone') return PICKER_META.projectZone.idKey;
-  return '';
-};
-const pickerFixedField = computed(() => pickerFieldOf(draft.type));
-const fieldLocked = computed(() => props.locked || !!pickerFixedField.value);
+/** 项目类列的物理字段固定（复用 schema 口径，这里只用于禁用与提示） */
+const fixedFieldOfDraft = computed(() => pickerFixedField(draft.type));
+const fieldLocked = computed(() => props.locked || !!fixedFieldOfDraft.value);
 const typeLocked = computed(
-  () => props.locked || (props.mode === 'edit' && !!props.column && !!pickerFieldOf(props.column.type)),
+  () => props.locked || (props.mode === 'edit' && !!props.column && !!pickerFixedField(props.column.type)),
 );
 
 /** 项目 / 项目分区各只允许一列；判定口径与 use-fill-ops 的 pickerTaken 一致 */
-const isPickerTypeOption = (type: ColType) => type === 'project' || type === 'projectZone';
 const occupiedTypes = computed<Set<ColType>>(
   () => new Set((props.columns ?? []).filter((c) => c.field !== props.column?.field).map((c) => c.type)),
 );
 const typeOptions = computed(() =>
-  PUBLIC_TYPES.map((t) => ({ ...t, disabled: isPickerTypeOption(t.value) && occupiedTypes.value.has(t.value) })),
+  PUBLIC_TYPES.map((t) => ({ ...t, disabled: isPickerType(t.value) && occupiedTypes.value.has(t.value) })),
 );
 const pickerTypeHint = computed(() => {
   const labels = (['project', 'projectZone'] as const)
     .filter((type) => occupiedTypes.value.has(type))
-    .map((type) => (type === 'project' ? '项目' : '项目分区'));
+    .map((type) => typeLabel[type]);
   return labels.length ? `已有${labels.join('、')}列，对应类型不可重复添加` : '';
 });
 
@@ -172,12 +169,6 @@ const addOption = () => {
 };
 const removeOption = (index: number) => draft.options.splice(index, 1);
 
-const formatOf = (col: ColDef | null): FillNumberFormat => {
-  if (!col) return 'decimal';
-  if (col.type === 'percent') return 'percent';
-  return col.rules?.integer ? 'integer' : 'decimal';
-};
-
 const resetDraft = () => {
   formError.value = '';
   const col = props.column;
@@ -185,7 +176,7 @@ const resetDraft = () => {
     draft.label = col.label;
     draft.field = col.field;
     draft.type = col.type === 'percent' ? 'number' : col.type;
-    draft.dataFormat = formatOf(col);
+    draft.dataFormat = numberFormatOf(col) ?? 'decimal';
     draft.required = !!col.required;
     draft.options = (col.options ?? []).map((o) => ({ ...o }));
     draft.dateFormat = col.dateFormat || DEFAULT_DATE_FORMAT;
@@ -248,7 +239,7 @@ const onSubmit = () => {
   const defaultValue = draft.required ? draft.defaultValue.trim() : '';
   const input: ColumnInput = {
     // 项目类列的字段名由契约固定，忽略输入框里可能残留的自动名
-    field: pickerFixedField.value || draft.field.trim() || undefined,
+    field: fixedFieldOfDraft.value || draft.field.trim() || undefined,
     label,
     type: draft.type,
     dataFormat: isNumber ? draft.dataFormat : undefined,

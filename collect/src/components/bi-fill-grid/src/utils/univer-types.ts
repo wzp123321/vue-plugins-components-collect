@@ -18,20 +18,6 @@ export interface UIRange {
   endColumn: number;
 }
 
-/** 条件格式 Builder（只用到数据条） */
-export interface UCfBuilder {
-  setDataBar(config: {
-    min: { type: string; value: number };
-    max: { type: string; value: number };
-    isGradient?: boolean;
-    positiveColor: string;
-    nativeColor: string;
-    isShowValue?: boolean;
-  }): UCfBuilder;
-  setRanges(ranges: unknown[]): UCfBuilder;
-  build(): unknown;
-}
-
 /**
  * 数据验证规则选项。
  * renderMode 决定单元格**静态**怎么画，取 DataValidationRenderMode 的数值：
@@ -129,10 +115,6 @@ export interface URange {
   setDataValidation(rule: unknown | null): URange;
   clearContent(): URange;
   activate(): URange;
-  /** 合并本区间（默认只保留左上角值） */
-  merge(options?: { defaultMerge?: boolean; isForceMerge?: boolean }): URange;
-  /** 拆分本区间内所有合并单元格 */
-  breakApart(): URange;
 }
 
 /** 工作表句柄（FWorksheet 的最小可用子集） */
@@ -155,13 +137,7 @@ export interface USheet {
   showColumns(column: number): void;
   deleteColumn(column: number): void;
   setFreeze(freeze: { xSplit: number; ySplit: number; startRow: number; startColumn: number }): void;
-  newConditionalFormattingRule(): UCfBuilder;
-  addConditionalFormattingRule(rule: unknown): void;
-  getConditionalFormattingRules(): { cfId?: string }[];
-  deleteConditionalFormattingRule(cfId: string): void;
   getFilter(): UFilter | null;
-  /** 当前表全部合并区域（各 FRange 的 A1 与尺寸都能读） */
-  getMergeData(): URange[];
 }
 
 /** 工作簿句柄（FWorkbook 的最小可用子集） */
@@ -181,8 +157,6 @@ export interface UApi {
   /** 执行命令（按 id 字符串）：本页只用来下发「清空选区」 */
   executeCommand(id: string, params?: object): Promise<boolean>;
   newDataValidation(): UDataValidationBuilder;
-  undo(): void;
-  redo(): void;
   toggleDarkMode(dark: boolean): void;
   /** 整体替换主题（不合并）：传入 {...defaultTheme, gray:{...}, primary:{...}} 全量对象 */
   setTheme(theme: unknown): void;
