@@ -24,24 +24,6 @@ export default ({ mode }) => {
           find: './cptable',
           replacement: 'cptable',
         },
-        // @vue-office/* 包 postinstall 不会生成 lib/index.js，强制指向 vue3 构建产物
-        // CSS 路径放前面优先匹配，避免被下面 js 别名吞掉后缀
-        {
-          find: '@vue-office/docx/lib/index.css',
-          replacement: resolve(__dirname, 'node_modules/@vue-office/docx/lib/v3/index.css'),
-        },
-        {
-          find: '@vue-office/docx',
-          replacement: resolve(__dirname, 'node_modules/@vue-office/docx/lib/v3/index.js'),
-        },
-        {
-          find: '@vue-office/pdf',
-          replacement: resolve(__dirname, 'node_modules/@vue-office/pdf/lib/v3/index.js'),
-        },
-        {
-          find: '@vue-office/excel',
-          replacement: resolve(__dirname, 'node_modules/@vue-office/excel/lib/v3/index.js'),
-        },
       ],
       // 支持的后缀
       extensions: ['.js', '.ts', '.tsx', '.jsx', '.vue', '.less'],
@@ -69,6 +51,17 @@ export default ({ mode }) => {
           // 分组原则：vue 核心生态必须同组（共享 @vue/shared，拆开会跨组循环初始化）；
           // 重型库按封闭生态各自成组，通用小依赖交 rollup 自动归置。
           manualChunks(id: string) {
+            // 构建期虚拟模块（不带 node_modules 路径）：体积极小，却被入口和所有懒加载
+            // chunk 共同引用。不显式归组时 rollup 会把它们塞进「碰巧第一个引用到」的大
+            // chunk —— 曾把 __vitePreload 塞进 univer，导致首屏被迫下载 11.5MB 的表格套件。
+            // 统一钉到 vue-vendor（入口本来就要加载），切掉这些误连的静态边。
+            if (
+              id.includes('vite/preload-helper') ||
+              id.includes('plugin-vue:export-helper') ||
+              id.includes('commonjsHelpers')
+            ) {
+              return 'vue-vendor';
+            }
             if (!id.includes('node_modules')) return;
             // vue 生态：拆开会因共享 @vue/shared 触发 "Cannot access 'tc' before initialization"
             if (
@@ -76,6 +69,11 @@ export default ({ mode }) => {
             ) {
               return 'vue-vendor';
             }
+            // lodash-es 被 element-plus、vxe、@logicflow 共同依赖。不显式归组时 rollup 会把
+            // 它停靠进 logicflow chunk，于是 vue-vendor 反过来静态 import logicflow —— 首屏被迫
+            // 下载 388KB 的流程图套件（实测 26 个 lodash 符号由 vue-vendor 向 logicflow 取）。
+            // 钉进 vue-vendor（入口必然加载）即可切断这条反向边。
+            if (/[\\/]node_modules[\\/]lodash-es[\\/]/.test(id)) return 'vue-vendor';
             // univer 表格套件 + React 运行时（preset 的 peer 依赖，须同组封闭）
             if (
               /[\\/]node_modules[\\/](@univerjs|react|react-dom|scheduler|cmdk|sonner|react-remove-scroll|react-remove-scroll-bar|react-style-singleton|use-callback-ref|use-sidecar)[\\/]/.test(
@@ -98,7 +96,6 @@ export default ({ mode }) => {
             if (/[\\/]node_modules[\\/](codemirror|@codemirror)[\\/]/.test(id)) return 'codemirror';
             if (/[\\/]node_modules[\\/]@logicflow[\\/]/.test(id)) return 'logicflow';
             if (/[\\/]node_modules[\\/]frappe-gantt[\\/]/.test(id)) return 'frappe-gantt';
-            if (/[\\/]node_modules[\\/]@vue-office[\\/]/.test(id)) return 'vue-office';
             if (id.includes('echarts') || id.includes('zrender')) return 'echarts';
             // 表格文件读写：univer / tabulator / 导出页共用
             if (/[\\/]node_modules[\\/](xlsx|exceljs)[\\/]/.test(id)) return 'sheet-io';
@@ -126,9 +123,10 @@ export default ({ mode }) => {
       requireTransform({
         fileRegex: /.ts$|.tsx$|.vue$/,
       }),
-      // 构建产物预压缩：gzip + brotli，部署时由静态服务器直接返回，省去运行时压缩开销
-      compression({ algorithm: 'gzip', threshold: 1024 }),
-      compression({ algorithm: 'brotliCompress', threshold: 1024 }),
+      // 构建产物预压缩：gzip + brotli，部署时由静态服务器直接返回，省去运行时压缩开销。
+      // 必须一个实例跑两算法：插件的选项名是 algorithms（复数），旧写法传 algorithm
+      // 会被忽略，两个实例各自把两种算法都跑一遍 —— 每文件压 4 遍 + 重复 emit 警告。
+      compression({ algorithms: ['gzip', 'brotliCompress'], threshold: 1024 }),
       // 体积可视化：仅 ANALYZE=true pnpm build 时生成 dist/stats.html
       process.env.ANALYZE === 'true' &&
         visualizer({ filename: 'stats.html', gzipSize: true, brotliSize: true }),

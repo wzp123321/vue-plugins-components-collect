@@ -105,7 +105,6 @@ export const navGroups: NavGroup[] = [
           { path: '/form-signature', label: '手写签名' },
           { path: '/pdf-export', label: 'PDF 生成' },
           { path: '/form-export-to-excel', label: 'Excel 导出' },
-          { path: '/plugin-word-pdf-preview', label: '文件预览下载' },
         ],
       },
       {

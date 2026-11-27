@@ -3,7 +3,7 @@
 一个用于**学习、对比、收藏**的 Vue3 插件与组件实验场。  
 按业务场景把常用前端插件封装为独立可运行的演示页，全部基于同一个 `collect` 子项目路由化展示，开箱即用。
 
-> 当前收录 **5 个能力域 · 81 个可运行示例**（含 1 个 jspreadsheet-ce 完整功能演示页）。
+> 当前收录 **5 个能力域 · 80 个可运行示例**（含 1 个 jspreadsheet-ce 完整功能演示页）。
 
 ---
 
@@ -13,7 +13,7 @@
 
 | 目录                    | 身份                                              | 规模（git 跟踪文件） | 说明 |
 | ----------------------- | ------------------------------------------------- | -------------------- | ---- |
-| `collect/`              | 本仓库主体：Vue3 + Vite + TS 演示应用             | ~586                 | 81 个示例按 5 能力域组织，开发/构建都在这里 |
+| `collect/`              | 本仓库主体：Vue3 + Vite + TS 演示应用             | ~586                 | 80 个示例按 5 能力域组织，开发/构建都在这里 |
 | `mobile-component/`     | `ts-mobile-ui`：UniApp / UniApp-X 移动端组件库    | ~1515                | 独立项目，自带 VitePress 文档站，详见其 README |
 | `terminal/`             | `terminal-project`：终端相关实验                  | ~47                  | 独立项目（Vue3 + TS + Vite 模板起步） |
 | `dependencies-guard/`   | `demo-pro`：依赖守门实验                          | ~22                  | 独立项目，验证依赖白名单/守卫机制 |
@@ -113,7 +113,6 @@ pnpm dev
 | `/vue3SlideVerify`           | 滑动验证             | [vue3-slide-verify](https://www.npmjs.com/package/vue3-slide-verify) | 滑块拼图验证码                                                                                                                                                                                                                                 |
 | `/plugins-vueuse`            | vueuse               | [@vueuse/core](https://vueuse.org/)                                  | useDebounce / useThrottle / useFullscreen / useLongPress / useMousePosition / useResizeObserver / useFileDialog / useImage / useMediaControls / useMutationObserver / useWindowFocus / useWindowScroll / useMouseInElement 等 12+ 个组合式 API |
 | `/plugins-draggable-formula` | 拖拽公式             | vuedraggable + 自研                                                  | 拖拽生成条件公式，多条件组合、分组、引用                                                                                                                                                                                                       |
-| `/plugin-word-pdf-preview`   | 文件预览下载         | @vue-office/docx / pdf / excel                                       | docx / pdf / excel 文件在线预览与下载                                                                                                                                                                                                          |
 | `/pluginsLittle`             | 小插件               | crypto-js / canvas                                                   | Canvas 绘图、加解密（AES / Base64 / MD5 等）                                                                                                                                                                                                   |
 | `/plugins-jspreadsheet-ce`   | jspreadsheet电子表格 | [jspreadsheet-ce](https://bossanova.uk/jspreadsheet/) + jsuites      | 4 个工作表覆盖全部核心功能（详见下文）                                                                                                                                                                                                         |
 

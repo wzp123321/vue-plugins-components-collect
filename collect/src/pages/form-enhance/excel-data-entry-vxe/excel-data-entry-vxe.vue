@@ -148,8 +148,13 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, nextTick, onMounted, computed } from 'vue';
-import { VxeTable } from 'vxe-table';
+import { ref, nextTick, onMounted, computed, getCurrentInstance } from 'vue';
+// vxe-table v4 依赖 vxe-pc-ui，须按官方方式先装 UI 再装表格。
+// 注册下沉到本页：全站仅此一处用 vxe-table，放在 main.ts 会把 1.2MB 套件 + 577KB 样式
+// 拉进首屏。本页是路由懒加载 chunk，在这里注册等价（mount 后注册的全局组件对后续渲染生效）。
+import VxeUIAll from 'vxe-pc-ui';
+import 'vxe-pc-ui/es/style.css';
+import VxeUITable, { VxeTable } from 'vxe-table';
 import 'vxe-table/es/style.css';
 import { registerAllRenderers } from './components/cells';
 import GridToolbar from './components/GridToolbar.vue';
@@ -172,6 +177,9 @@ import type { Row } from './types';
 import { isRegionValue, type RegionValue } from '@/pages/data-platform/univer-entry/region-data';
 
 defineOptions({ name: 'ExcelDataEntryVxe' });
+// vxe 全局注册（原在 main.ts）：本页是唯一使用点，挂到已 mount 的 app 实例上，
+// 保证内部动态组件与 vxe-pc-ui 默认配置（i18n / 主题）齐全。
+getCurrentInstance()!.appContext.app.use(VxeUIAll).use(VxeUITable);
 // 注册 vxe 渲染器：element-plus 单元格编辑器 + 单元格显示渲染器
 registerAllRenderers();
 

@@ -9,7 +9,7 @@
     "check:components": "node ./scripts/check-unresolved-components.mjs",
     "dev": "vite",
     "ts-check": "vue-tsc --noEmit",
-    "build:start": "vite build  --mode production",
+    "build:start": "node --max-old-space-size=6144 ./node_modules/vite/bin/vite.js build --mode production",
     "build": "run-s gen ts-check build:start",
     "lint:html": "eslint \"src/**/*.{js,vue,ts,html}\"",
     "lint:css": "stylelint \"src/**/*.{css,scss,vue,sass,html}\"",
@@ -71,9 +71,6 @@
     "@visactor/vtable-editors": "1.26.8",
     "@visactor/vtable-plugins": "1.26.8",
     "@visactor/vtable-sheet": "1.26.8",
-    "@vue-office/docx": "^1.6.3",
-    "@vue-office/excel": "^1.7.14",
-    "@vue-office/pdf": "^2.0.10",
     "@vueuse/core": "^9.13.0",
     "asmcrypto.js": "^2.3.2",
     "axios": "^1.8.3",
@@ -161,9 +158,6 @@
   },
   "pnpm": {
     "onlyBuiltDependencies": [
-      "@vue-office/docx",
-      "@vue-office/excel",
-      "@vue-office/pdf",
       "vue-demi"
     ]
   }

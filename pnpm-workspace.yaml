@@ -39,9 +39,6 @@ catalog:
 
 # 以下原分散在子包 package.json 的 pnpm 配置，pnpm 要求必须放在 workspace 根才生效
 onlyBuiltDependencies:
-  - '@vue-office/docx'
-  - '@vue-office/excel'
-  - '@vue-office/pdf'
   - vue-demi
 
 peerDependencyRules:

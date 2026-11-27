@@ -1,4 +1,3 @@
-export { useFileHandler } from './useFileHandler';
 export { useInputFilter } from './useInputFilter';
 export { useFileExport } from './useFileExport';
 export { useFileImport } from './useFileImport';

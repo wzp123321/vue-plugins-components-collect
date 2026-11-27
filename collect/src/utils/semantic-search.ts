@@ -104,7 +104,6 @@ const INTENT_ALIASES: Record<string, string[]> = {
   '/network-axios': ['请求库', 'http', '拦截器', '网络请求'],
   '/perf-async-component': ['异步组件', '懒加载组件', '代码分割', '按需加载'],
   '/perf-keep-alive': ['缓存', '组件保活', '页面保活', 'keepalive'],
-  '/plugin-word-pdf-preview': ['文档预览', 'word预览', 'pdf预览', 'office预览'],
   '/plugins-draggable-formula': ['公式', '可拖拽公式', 'math', '数学公式'],
   '/plugins-vueuse': ['vueuse', '工具集', '组合式工具', 'hooks'],
   '/pluginsLittle': ['小工具', '实用组件', '工具集'],

@@ -5,11 +5,8 @@ import App from './App.vue';
 import { createPinia } from 'pinia';
 import router from './router/index';
 
-// vxe-table v4 依赖 vxe-pc-ui，须按官方方式先装 UI 再装表格
-import VxeUIAll from 'vxe-pc-ui';
-import 'vxe-pc-ui/es/style.css';
-import VxeUITable from 'vxe-table';
-import 'vxe-table/es/style.css';
+// vxe-table 全站只有 excel-data-entry-vxe 一处在用，其注册（含 577KB 样式）下沉到该页面，
+// 避免首屏加载 1.2MB 表格套件。详见 excel-data-entry-vxe.vue 的 vxe 注册段。
 
 import 'element-plus/dist/index.css';
 import 'element-plus/theme-chalk/dark/css-vars.css';
@@ -31,5 +28,4 @@ const app = createApp(App);
 registerGlobalComponents(app);
 registerDirectives(app);
 
-app.use(VxeUIAll).use(VxeUITable);
 app.use(createPinia()).use(router).mount('#app');

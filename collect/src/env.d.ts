@@ -36,3 +36,14 @@ declare module '@arco-iconbox/vue-te';
 declare module 'qrcode';
 declare module 'file-saver';
 declare module 'frappe-gantt';
+
+/**
+ * asmcrypto.js 无类型声明，且 ESM 构建只有具名导出（无 default）
+ * 仅声明本项目用到的两个成员
+ */
+declare module 'asmcrypto.js' {
+  export const AES_GCM: {
+    encrypt: (data: Uint8Array, key: Uint8Array, iv: Uint8Array) => Uint8Array;
+  };
+  export const bytes_to_base64: (bytes: number[] | Uint8Array) => string;
+}

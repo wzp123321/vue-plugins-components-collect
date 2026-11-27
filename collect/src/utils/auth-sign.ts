@@ -6,7 +6,7 @@
  *
  * AES-GCM：iv(12) + 密文 拼接后 base64，密钥为 16 位 ASCII 字符串。
  */
-const asmCrypto = require('asmcrypto.js');
+import * as asmCrypto from 'asmcrypto.js';
 
 // 生成一组随机数
 const getArrayRound = (): number[] => {

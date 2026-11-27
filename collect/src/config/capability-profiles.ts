@@ -690,22 +690,6 @@ saveAs(new Blob([buf]), 'report.xlsx');`,
     alternatives: ['/form-excel-data-entry-vxe'],
   },
   {
-    path: '/plugin-word-pdf-preview',
-    usage: {
-      install: 'pnpm add @vue-office/docx @vue-office/excel @vue-office/pdf',
-      keyApi: ['VueOfficeDocx / Excel / Pdf 组件', ':src 传地址或 ArrayBuffer', '纯前端解析不上传第三方', '@vue-office/* 需 onlyBuiltDependencies'],
-      snippet: `import VueOfficePdf from '@vue-office/pdf';
-import '@vue-office/pdf/lib/index.css';
-// <vue-office-pdf :src="fileUrl" @rendered="onRendered" />`,
-    },
-    positioning: 'Word/PDF/Excel 文件预览与下载（vue-office 全家桶）',
-    needs: [
-      { text: '在线预览 docx/xlsx/pdf，不上传第三方', level: 'fits' },
-      { text: '文件下载与重命名', level: 'fits' },
-      { text: '预览超大文件（百页 PDF）', level: 'partial', comment: '加载耗时明显，考虑分页/缩略图' },
-    ],
-  },
-  {
     path: '/vue3SlideVerify',
     usage: {
       install: 'pnpm add vue3-slide-verify',
