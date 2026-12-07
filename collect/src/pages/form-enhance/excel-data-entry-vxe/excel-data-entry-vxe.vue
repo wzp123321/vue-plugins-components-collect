@@ -2,29 +2,32 @@
   录入台主组件（页面入口 · Excel 式数据录入台）
   ============================================================================
   本文件职责：
-    1. 组装页面布局与顶层 UI（标题/统计、工具栏、查找条、查询 chips、表格本体、
-       复制蚂蚁线、右键菜单、状态栏、新增列弹窗 / 单列配置抽屉 / 院区选择框）。
-    2. 装配业务 hooks（core / columns / scroll / ops / io / find / mouse / sel），
+    1. 组装页面布局与顶层 UI（标题/形态切换/统计、工具栏、查找条、查询 chips、表格本体、
+       复制蚂蚁线、右键菜单、状态栏、单列配置抽屉、院区 / 项目选择框）。
+    2. 装配业务 hooks（core / mode / columns / scroll / ops / io / find / mouse / sel），
        并把它们"接线"到 vxe-table 的事件与各类子组件上。
     3. 承担少量"页面级协调"逻辑：表头点击开列配置/全选、查询 chips 清除、
-       单元格样式计算、单元格点击分发、院区列双击选择器。
+       单元格样式计算、单元格点击分发、结构化列双击选择器。
 
   在整体架构中的角色：作为"装配层 / 协调层"，本身不实现数据校验、框选、填充、剪贴板、
   键盘导航等复杂逻辑（这些下沉到 hooks 与各子状态机），只负责把 hooks 暴露的状态与动作
   绑定到 vxe-table 与 UI 组件。
 
-  功能口径对齐 Univer 录入台：新增行 / 新增列 / 撤销重做 / 搜索 / 查找替换 / 保存；
-  点列头进入单列配置（改名、改类型、删列）；院区列双击弹选择框；选区数字格聚合。
+  功能口径对齐 Univer 录入台（bi-fill-grid）：
+    四态形态（设计 / 编辑 / 填报 / 查看）派生权限 · 新增行 / 新增列 / 撤销重做 / 搜索 /
+    查找替换 / 保存（先结束编辑再校验）· 点列头进单列配置 · 结构化列双击弹选择框 ·
+    选区数字格聚合 · 右键菜单按位置与形态给项。
 
   协作模块：
-    - hooks/*：业务逻辑（数据/校验/历史/查询/列/滚动/操作/剪贴板/查找/鼠标键盘/框选）。
+    - hooks/*：业务逻辑（形态/数据/校验/历史/查询/列/滚动/操作/剪贴板/查找/鼠标键盘/框选）。
     - components/cells/*：vxe 渲染器（element-plus 编辑器 + 显示渲染器）。
-    - components/*.vue：各类 UI 组件（工具栏、抽屉、弹窗、状态条等）。
+    - components/*.vue：各类 UI 组件（工具栏、抽屉、菜单、状态条等）。
 
   关键架构约定（详见各对应代码处 ⚠️ 注释）：
     - cell-area 是 vxe pro 功能，OSS 版无实现 → 选区（框选/整行/整列/全选）全部自研（useCellSelection）。
     - 编辑单元格必须用 element-plus 组件（见下方 .dt-el-editor 样式），输入框无边框、
-      编辑不高亮整列；院区列不挂编辑渲染器，双击走选择框。
+      编辑不高亮整列；院区 / 项目 / 项目分区列不挂编辑渲染器，双击走选择框。
+    - 编辑准入集中在 editConfig.beforeEditMethod：设计态 / 查看态一律不许进编辑。
     - 列宽只认 px；% 宽会被 XEUtils.toInteger 截断成整数百分比（列宽换算在 useGridColumns）。
     - vxe 表头事件名是 header-cell-click，列宽变更事件名是 column-resizable-change（不可拼错）。
     - 状态栏统计：选区内数字格聚合（selectionStats）。
@@ -34,7 +37,7 @@
 -->
 <template>
   <div class="dt-page bi-page" ref="gridWrapper">
-    <!-- 顶部标题 -->
+    <!-- 顶部标题 + 形态切换 -->
     <div class="dt-header bi-header">
       <div class="dt-title bi-title">
         <span class="dt-logo bi-logo">表</span>
@@ -42,6 +45,12 @@
           <h3>网页端 Excel 数据录入台</h3>
           <p class="dt-sub bi-sub">vxe-table · 数据中台录入台 · 虚拟滚动 / 框选 / 填充 / 校验</p>
         </div>
+      </div>
+      <div class="dt-mode bi-stats">
+        <el-radio-group :model-value="mode.mode.value" size="small" @change="onModeChange">
+          <el-radio-button v-for="m in MODES" :key="m.value" :value="m.value">{{ m.label }}</el-radio-button>
+        </el-radio-group>
+        <el-checkbox v-model="locked" size="small" class="dt-lock" @change="onLockChange">锁定列类型</el-checkbox>
       </div>
       <div class="dt-stats bi-stats">
         <span class="stat-pill"><b>{{ processedRows.length.toLocaleString() }}</b> 行</span>
@@ -51,8 +60,14 @@
       </div>
     </div>
 
+    <!-- 形态提示条：一眼看出当前能做什么，避免"点了没反应" -->
+    <div class="dt-modehint bi-toolbar">
+      <span class="mh-tag" :class="`mh-${mode.mode.value}`">{{ MODE_LABELS[mode.mode.value] }}</span>
+      <span class="mh-text">{{ modeHint }}</span>
+    </div>
+
     <!-- 工具栏 / 查询条件 chips / 查找替换条 -->
-    <GridToolbar :core="core" :ops="ops" :find="find" />
+    <GridToolbar :core="core" :ops="ops" :find="find" :can-edit-cell="canEditCell" :can-edit-structure="canEditStructure" />
     <GridQueryChips
       :core="core"
       :on-clear-filter="clearFilterChip"
@@ -111,7 +126,7 @@
     </div>
 
     <!-- 右键上下文菜单 -->
-    <GridContextMenu :mouse="mouse" />
+    <GridContextMenu :mouse="mouse" :can-edit-cell="canEditCell" :can-edit-structure="canEditStructure" />
 
     <!-- 快捷键帮助（F1） -->
     <GridHelpDialog :visible="helpVisible" @close="helpVisible = false" />
@@ -136,13 +151,28 @@
       <span class="sb-tip">F1 快捷键 · 拖右下角方块填充（双击填到底）· Ctrl+D 向下 / Ctrl+R 向右填充 · 右键菜单</span>
     </div>
 
-    <!-- 弹窗与抽屉 -->
-    <AddColumnDialog :ops="ops" />
-    <ColumnConfigDrawer :core="core" :ops="ops" :field="configField" v-model:visible="configDrawer" />
+    <!-- 列配置抽屉（点表头 / 新增列共用一份） -->
+    <ColumnConfigDrawer
+      :core="core"
+      :ops="ops"
+      :field="ops.columnDrawerField.value"
+      :add="ops.columnDrawerAdd.value"
+      v-model:visible="ops.columnDrawerVisible.value"
+    />
+
+    <!-- 结构化列选择框：院区 / 项目 / 项目分区 -->
     <RegionPickerDialog
-      v-model:visible="regionPickerVisible"
-      :current="regionPickerCurrent"
-      @confirm="onRegionPicked"
+      v-if="pickerType === 'region'"
+      v-model:visible="pickerVisible"
+      :current="regionCurrent"
+      @confirm="onStructuredPicked"
+    />
+    <FillPickerDialog
+      v-else-if="pickerType === 'project' || pickerType === 'projectZone'"
+      v-model:visible="pickerVisible"
+      :type="pickerType"
+      :current="projectCurrent"
+      @confirm="onStructuredPicked"
     />
   </div>
 </template>
@@ -162,10 +192,11 @@ import GridFindBar from './components/GridFindBar.vue';
 import GridQueryChips from './components/GridQueryChips.vue';
 import GridContextMenu from './components/GridContextMenu.vue';
 import GridHelpDialog from './components/GridHelpDialog.vue';
-import AddColumnDialog from './components/AddColumnDialog.vue';
 import ColumnConfigDrawer from './components/ColumnConfigDrawer.vue';
 import RegionPickerDialog from '@/pages/data-platform/univer-entry/components/RegionPickerDialog.vue';
+import FillPickerDialog from '@/components/bi-fill-grid/src/components/picker-dialog.vue';
 import { useGridCore, rowIdOf, dirtyOf } from './hooks/useGridCore';
+import { useGridMode, MODE_LABELS, type GridMode } from './hooks/useGridMode';
 import { useGridColumns } from './hooks/useGridColumns';
 import { useGridScroll } from './hooks/useGridScroll';
 import { useGridOps } from './hooks/useGridOps';
@@ -175,6 +206,7 @@ import { useGridMouse } from './hooks/useGridMouse';
 import { useCellSelection } from './hooks/useCellSelection';
 import type { Row } from './types';
 import { isRegionValue, type RegionValue } from '@/pages/data-platform/univer-entry/region-data';
+import { pickerPlain, type PickerType, type PickerValue } from '@/components/bi-fill-grid/src/utils/project-data';
 
 defineOptions({ name: 'ExcelDataEntryVxe' });
 // vxe 全局注册（原在 main.ts）：本页是唯一使用点，挂到已 mount 的 app 实例上，
@@ -189,17 +221,62 @@ const tableRef = ref<any>(null);
 const gridWrapper = ref<HTMLElement>();
 const gridBox = ref<HTMLElement>();
 
+// ===================== 形态与权限 =====================
+const mode = useGridMode('fill');
+const { canEditCell, canEditStructure, isViewMode } = mode;
+const MODES: { value: GridMode; label: string }[] = [
+  { value: 'create', label: '设计态' },
+  { value: 'edit', label: '编辑态' },
+  { value: 'fill', label: '填报态' },
+  { value: 'view', label: '查看态' },
+];
+/** 形态提示：直接写清这一形态"能做什么"，避免用户去猜 */
+const modeHint = computed(() => {
+  switch (mode.mode.value) {
+    case 'create':
+      return '设计表单：可增删列、改列名与类型；单元格不可录入。点表头打开列配置。';
+    case 'edit':
+      return '编辑已发布表单：可增删列；列类型与物理字段由锁定开关控制；单元格不可录入。';
+    case 'fill':
+      return '填报：单元格可录入、可增删行；列结构不可改（表头只选中，不弹配置）。';
+    default:
+      return '预览 / 详情：全只读。不弹右键菜单、不显示选区与填充手柄、不接管剪贴板。';
+  }
+});
+
+const locked = ref(false);
+const onModeChange = (v: string | number | boolean | undefined) => {
+  mode.setMode(v as GridMode);
+};
+const onLockChange = (v: string | number | boolean | undefined) => {
+  mode.setPermissions({ lockColumnType: !!v });
+};
+
 // ===================== hooks 装配 =====================
 // 核心（数据/校验/历史/查询/统计）→ 滚动定位 → 列定义 → 单元格框选 → 数据操作 → 剪贴板 → 查找替换 → 鼠标键盘交互
 // 末级的 useGridMouse 为协调层，内部再装配三个子状态机：useFillHandle（填充手柄）/ useCopyMarquee（复制蚂蚁线）/ useGridKeys（键盘导航）
 const core = useGridCore();
 const scroll = useGridScroll(core, tableRef);
-const gridColumns = useGridColumns(core, tableRef);
+const gridColumns = useGridColumns(core, tableRef, () => canEditCell.value);
 const sel = useCellSelection(core, tableRef, gridWrapper);
-const ops = useGridOps(core, tableRef, scroll, sel);
-const io = useGridIO(core, sel);
+const onPasteRejected = (payload: { message: string }) => {
+  // 组件侧只负责把原因抛出来，展示方式由页面决定（与 Univer 的 paste-rejected 事件同思路）
+  console.warn('[paste-rejected]', payload);
+};
+const io = useGridIO(core, sel, onPasteRejected);
 const find = useGridFindReplace(core, scroll, sel);
-const mouse = useGridMouse(core, tableRef, { gridBox, gridWrapper, io, find, ops, sel });
+const ops = useGridOps(core, tableRef, scroll, sel);
+const mouse = useGridMouse(core, tableRef, {
+  gridBox,
+  gridWrapper,
+  io,
+  find,
+  ops,
+  sel,
+  canEditCell: () => canEditCell.value,
+  canEditStructure: () => canEditStructure.value,
+  isViewMode: () => isViewMode.value,
+});
 
 // ---- 核心：查询管道 / 统计 / 编辑事件 ----
 const {
@@ -219,11 +296,8 @@ const { gridHeight, fillHandle, startFill, helpVisible, copyMarquee } = mouse;
 const { selectionCount, selectionStats } = ops;
 
 // 列头点击配置抽屉（单列）：点列头打开该列的配置抽屉（列名/类型/类型专属配置）
-const configDrawer = ref(false);
-const configField = ref('');
 const openColumnConfig = (field: string) => {
-  configField.value = field;
-  configDrawer.value = true;
+  ops.openColumnConfig(field);
 };
 
 // ---- 活动格坐标指示（Excel 名称框语义：第几行 / 第几列 + 列名） ----
@@ -283,12 +357,13 @@ const clearAllQuery = () => {
   tableRef.value?.clearSort?.();
 };
 
-// 列头点击：序号列 = 全选（Excel 左上角三角）；数据列 = 打开该列的单列配置抽屉。
-// 对齐 Univer：点列头即进入列配置（改名/改类型/改必填/删列），不再有独立的「列管理」列表。
+// 列头点击：序号列 = 全选（Excel 左上角三角）；数据列 = 选中整列，结构可编时打开该列配置抽屉。
+// 对齐 Univer：设计 / 编辑态点列头才进列配置（改名/改类型/改必填/删列）；填报态只选中、
+// 不给结构入口 —— 否则用户会以为改完列名就能提交。右键同样不打开抽屉（见 useGridMouse）。
 // 排序/筛选/拖拽手柄的点击由 vxe 透出 triggerSort/triggerFilter/triggerResizable，必须排除，
 // 否则点列头上的排序箭头会误弹配置抽屉。
 /**
- * onHeaderClick —— 表头单元格点击：序号列=全选；数据列=打开单列配置抽屉。
+ * onHeaderClick —— 表头单元格点击：序号列=全选；数据列=选中整列 +（结构可编时）打开单列配置抽屉。
  * @param column vxe 列对象（含 type/field）
  * @param triggerSort/triggerFilter/triggerResizable vxe 透出的点击落点标志
  * 坑点：vxe 表头事件名是 header-cell-click（@header-cell-click），不可拼错。
@@ -308,35 +383,50 @@ const onHeaderClick = ({ column, triggerSort, triggerFilter, triggerResizable }:
   }
   if (column.field) {
     sel.selectColumn(column.field);
-    openColumnConfig(column.field);
+    if (canEditStructure.value) openColumnConfig(column.field);
   }
 };
 
-// ===================== 院区列：双击弹选择框（对齐 Univer 的院区录入） =====================
-// 院区单元格存 RegionValue 对象 { name, id, code }：name 用于展示，id/code 随数据一起存。
-// 单击只选中，双击才弹框；region 列不挂 editRender（见 useGridColumns），故 vxe 不会同时进文本编辑。
-const regionPickerVisible = ref(false);
-const regionPickerCurrent = ref<RegionValue | null>(null);
-const regionPickerCell = ref<{ row: Row | null; field: string }>({ row: null, field: '' });
+// ===================== 结构化列：双击弹选择框（院区 / 项目 / 项目分区） =====================
+// 三类列存的都是结构化对象（院区 { name, id, code }，项目 { project__id/__code/__name }），
+// 名称用于展示、业务字段随数据一起走。单击只选中，双击才弹框；这些列不挂 editRender
+// （见 useGridColumns），故 vxe 不会同时进文本编辑。
+const pickerVisible = ref(false);
+const pickerType = ref<PickerType | 'region'>('region');
+const pickerCurrent = ref<RegionValue | PickerValue | null>(null);
+/** 两个对话框的 current 是不同类型，模板直接传联合类型会被类型检查拒掉，这里按当前选择器收窄 */
+const regionCurrent = computed<RegionValue | null>(() => (pickerType.value === 'region' ? (pickerCurrent.value as RegionValue | null) : null));
+const projectCurrent = computed<PickerValue | null>(() => (pickerType.value === 'region' ? null : (pickerCurrent.value as PickerValue | null)));
+const pickerCell = ref<{ row: Row | null; field: string }>({ row: null, field: '' });
 
-/** 双击院区列单元格：记住目标格并弹出选择框（回显已有值） */
+/** 双击结构化列单元格：记住目标格并弹出选择框（回显已有值）；不可录入时不响应 */
 const onCellDblClick = ({ row, column }: any) => {
   const field = column?.field;
-  if (!row || !field) return;
+  if (!row || !field || !canEditCell.value) return;
   const def = core.columnDefs.value.find((d) => d.field === field);
-  if (def?.type !== 'region') return;
-  regionPickerCell.value = { row, field };
-  regionPickerCurrent.value = isRegionValue(row[field]) ? { ...row[field] } : null;
-  regionPickerVisible.value = true;
+  if (!def) return;
+  if (def.type === 'region') {
+    pickerType.value = 'region';
+    pickerCurrent.value = isRegionValue(row[field]) ? { ...row[field] } : null;
+  } else if (def.type === 'project' || def.type === 'projectZone') {
+    pickerType.value = def.type;
+    pickerCurrent.value = row[field] && typeof row[field] === 'object' ? { ...row[field] } : null;
+  } else {
+    return;
+  }
+  pickerCell.value = { row, field };
+  pickerVisible.value = true;
 };
 
 /** 选择框确定/清除：写回目标格，走 commitCells 接入撤销历史，随后校验 + 重绘 */
-const onRegionPicked = (value: RegionValue | null) => {
-  const { row, field } = regionPickerCell.value;
-  regionPickerCell.value = { row: null, field: '' };
+const onStructuredPicked = (value: RegionValue | PickerValue | null) => {
+  const { row, field } = pickerCell.value;
+  pickerCell.value = { row: null, field: '' };
   if (!row || !field) return;
-  core.commitCells('选择院区', [row], () => {
-    row[field] = value ? { ...value } : '';
+  const def = core.columnDefs.value.find((d) => d.field === field);
+  if (!def) return;
+  core.commitCells('选择单元格内容', [row], () => {
+    row[field] = value ? pickerPlain(value) : '';
     Object.assign(row, { __dirty: true });
   });
   core.validateCell(row, field);
@@ -363,7 +453,8 @@ onMounted(() => {
  *   - 活动格取 anchor（选区固定端）而非 currentCell（见 posLabel 注释）；
  *   - 十字高亮用 background-image 而非 background-color，以便与 cell-sel 的
  *     background-color(!important) 叠加不打架；
- *   - 复制态下与 copiedRect 重合的选区格不再画实线外框，让位给蚂蚁线（见下方 inCopied 判定）。
+ *   - 复制态下与 copiedRect 重合的选区格不再画实线外框，让位给蚂蚁线（见下方 inCopied 判定）；
+ *   - 查看态不画任何选区 / 活动格 / 十字高亮（对齐 Univer 的 disableSelection 语义）。
  */
 const cellClassName = ({ row, column }: any) => {
   const field = column?.field;
@@ -374,6 +465,8 @@ const cellClassName = ({ row, column }: any) => {
   if (find.findMatchKeys.value.has(key)) cls.push('cell-found');
   // 闪烁来自两处：核心的单格闪烁（错误跳转）与填充手柄的多格闪烁（填充预览）
   if (core.flashKeys.value.has(key) || mouse.flashKeys.value.has(key)) cls.push('cell-flash');
+  // 查看态：数据只读，不显示选区/活动格/十字高亮（否则会暗示"这里可以操作"）
+  if (isViewMode.value) return cls.join(' ');
   // 活动格在选区内恢复本色底，与淡色底的其余选区格区分（Excel 活动单元格语义）。
   // 活动格取 anchor（选区固定端）而非 currentCell：Shift 扩展时 currentCell 会跟到 focus 端，
   // 而 Excel 中白底始终留在起始格（anchor）上
@@ -433,6 +526,13 @@ const onCellClick = (params: any) => {
   core.onCellClick(params);
 };
 
+// 页面级暴露：宿主（或手动调试）需要在保存前"结束编辑"时，可直接 await
+defineExpose({
+  endEditing: ops.endEditing,
+  validateColumns: ops.validateColumns,
+  submit: ops.submit,
+  getData: () => core.allRows.value,
+});
 </script>
 
 <style lang="less" scoped>

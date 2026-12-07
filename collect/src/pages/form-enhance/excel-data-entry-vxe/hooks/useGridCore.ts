@@ -10,6 +10,7 @@ import {
   type Row,
   type Snap,
   uid,
+  toOptions,
   DEPARTMENTS,
   STATUSES,
   SURNAMES,
@@ -100,9 +101,9 @@ export const useGridCore = () => {
   const columnDefs = ref<ColDef[]>([
     { field: 'name', label: '姓名', type: 'text', required: true, frozen: true, visible: true, width: 120, rules: { minLen: 2, maxLen: 12 } },
     { field: 'age', label: '年龄', type: 'number', required: true, visible: true, width: 90, rules: { min: 18, max: 65 } },
-    { field: 'department', label: '部门', type: 'select', options: DEPARTMENTS, required: true, visible: true, width: 110 },
-    { field: 'joinDate', label: '入职日期', type: 'date', required: true, visible: true, width: 130, cross: [{ kind: 'lte', other: 'leaveDate', msg: '入职日期不能晚于离职日期' }] },
-    { field: 'leaveDate', label: '离职日期', type: 'date', required: false, visible: true, width: 130 },
+    { field: 'department', label: '部门', type: 'select', options: toOptions(DEPARTMENTS), required: true, visible: true, width: 110 },
+    { field: 'joinDate', label: '入职日期', type: 'date', required: true, visible: true, width: 130, dateFormat: 'YYYY-MM-DD', cross: [{ kind: 'lte', other: 'leaveDate', msg: '入职日期不能晚于离职日期' }] },
+    { field: 'leaveDate', label: '离职日期', type: 'date', required: false, visible: true, width: 130, dateFormat: 'YYYY-MM-DD' },
     {
       field: 'email',
       label: '邮箱',
@@ -112,7 +113,7 @@ export const useGridCore = () => {
       width: 200,
       rules: { unique: true, pattern: '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$', patternMsg: '邮箱格式不正确' },
     },
-    { field: 'status', label: '状态', type: 'select', options: STATUSES, required: true, visible: true, width: 100 },
+    { field: 'status', label: '状态', type: 'select', options: toOptions(STATUSES), required: true, visible: true, width: 100 },
     { field: 'remark', label: '备注', type: 'text', required: false, visible: true, width: 160 },
   ]);
   const visibleDefs = computed(() => columnDefs.value.filter((d) => d.visible));

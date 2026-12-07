@@ -114,6 +114,43 @@ export const compactRules = (r?: ColRule): ColRule | undefined => {
 
 export const DEFAULT_DATE_FORMAT = 'YYYY-MM-DD';
 
+/**
+ * 日期格式白名单：列配置只允许这三档（口径对齐 hlms 数据填报），精度依次为 日 / 月 / 年。
+ * 存储一律保留该档的标准写法（YYYY-MM-DD / YYYY-MM / YYYY），不做时区或序列号换算。
+ *
+ * ⚠️ 三套录入台共用这一份：以前 Univer 自己定义、vxe 只有 YYYY-MM-DD 硬编码、
+ * vtable 用共享抽屉的五档自由文本 —— 同一条「日期列接受什么写法」在三个页面有三种答案。
+ */
+export const DATE_FORMATS = ['YYYY-MM-DD', 'YYYY-MM', 'YYYY'] as const;
+export type DateFormat = (typeof DATE_FORMATS)[number];
+
+export const DATE_FORMAT_PATTERN: Record<DateFormat, RegExp> = {
+  'YYYY-MM-DD': /^\d{4}-\d{2}-\d{2}$/,
+  'YYYY-MM': /^\d{4}-\d{2}$/,
+  YYYY: /^\d{4}$/,
+};
+
+/** 默认档位（年-月-日）的正则；历史上以 DATE_PATTERN 暴露，保留别名避免调用方失效 */
+export const DATE_PATTERN = DATE_FORMAT_PATTERN['YYYY-MM-DD'];
+
+/** 是否为白名单内档位 */
+export const isDateFormat = (fmt: unknown): fmt is DateFormat =>
+  typeof fmt === 'string' && (DATE_FORMATS as readonly string[]).includes(fmt);
+
+/** 取列的有效日期档位：非法 / 未配置一律回退默认档（配置非法由列校验单独报错） */
+export const dateFormatOf = (d: { dateFormat?: string }): DateFormat =>
+  isDateFormat(d.dateFormat) ? d.dateFormat : 'YYYY-MM-DD';
+
+/** 取列对应的日期正则 */
+export const datePatternOf = (d: { dateFormat?: string }): RegExp => DATE_FORMAT_PATTERN[dateFormatOf(d)];
+
+/** 文本单元格硬上限（口径对齐 hlms 数据填报）：与可选的 rules.maxLen 并存，取更严的一侧 */
+export const MAX_TEXT_LENGTH = 512;
+
+/** 下拉选项约束：最多 50 项；编码 1~20 位字母 / 数字 / 下划线 */
+export const MAX_OPTION_COUNT = 50;
+export const OPTION_CODE_PATTERN = /^[A-Za-z0-9_]{1,20}$/;
+
 export const pad2 = (n: number): string => String(n).padStart(2, '0');
 
 /** Date → YYYY-MM-DD（取本地年月日：xlsx 的 cellDates 用本地时区构造 Date） */
@@ -151,6 +188,28 @@ export const normalizeDate = (raw: string): string | null => {
   const mo = Number(m[2]);
   const d = Number(m[3]);
   return isRealYmd(y, mo, d) ? `${y}-${pad2(mo)}-${pad2(d)}` : null;
+};
+
+/**
+ * 按列档位归一日期文本：识别成功返回该档标准写法，失败返回 null。
+ * 与 normalizeDate 的区别：后者恒产出 YYYY-MM-DD，
+ * 这里要按列配置保留精度（年 / 年月 / 年月日），否则「YYYY」档会被补成 1 月 1 日。
+ */
+export const normalizeDateByFormat = (raw: string, d: { dateFormat?: string }): string | null => {
+  const fmt = dateFormatOf(d);
+  const text = String(raw ?? '').trim();
+  if (DATE_FORMAT_PATTERN[fmt].test(text)) {
+    return text;
+  }
+  if (fmt === 'YYYY') {
+    const m = /^(\d{4})年?$/.exec(text);
+    return m ? m[1] : null;
+  }
+  if (fmt === 'YYYY-MM') {
+    const m = /^(\d{4})[-/年](\d{1,2})月?$/.exec(text);
+    return m ? `${m[1]}-${pad2(Number(m[2]))}` : null;
+  }
+  return normalizeDate(text);
 };
 
 /** 按格式串渲染日期（只替换 YYYY / MM / DD 令牌，非规范值原样返回） */
@@ -209,6 +268,173 @@ export const percentNumber = (raw: unknown): number | null => {
 
 /** 按列类型给空值：数字 → null，其余 → 空串 */
 export const emptyValueFor = (col: { type: ColType }): unknown => (col.type === 'number' ? null : '');
+
+/* ===================== 单格值校验（三套录入台共用） ===================== */
+/*
+ * 这里是「一个格子的值是否合格」的唯一实现：Univer 的实时标红 / 保存校验 / 粘贴校验，
+ * 以及 vxe 的同一批入口，全部调它，只由调用方决定是否需要 stricter 的档位。
+ * 返回**裸原因**（不含列名），列名由调用方拼 —— 错误文案的组装口径留给各引擎。
+ */
+
+/** 正则缓存：逐列校验与粘贴校验共用同一份编译结果 */
+const reCache = new Map<string, RegExp | null>();
+export const reOf = (src: string): RegExp | null => {
+  if (reCache.has(src)) {
+    return reCache.get(src) ?? null;
+  }
+  let re: RegExp | null = null;
+  try {
+    re = new RegExp(src);
+  } catch {
+    re = null;
+  }
+  reCache.set(src, re);
+  return re;
+};
+
+/** 数值位宽硬限制（保存级规则）：整数 ≤10 位、小数 ≤4 位 */
+export const MAX_INT_DIGITS = 10;
+export const MAX_DECIMAL_DIGITS = 4;
+
+const stripNumberText = (raw: string): string => raw.replace(/[,\s%]/g, '').replace(/^\+/, '');
+
+/** 展开科学计数法并归一前导零，返回普通十进制文本（识别失败时原样返回） */
+export const normalizeNumberText = (raw: string): string => {
+  const s = stripNumberText(raw);
+  const matched = /^(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(s);
+  if (!matched) {
+    return raw;
+  }
+  const intPart = matched[1] || '0';
+  const fracPart = matched[2] ?? '';
+  const exp = matched[3] ? Number(matched[3]) : 0;
+  const digits = intPart + fracPart;
+  const pointAt = intPart.length + exp;
+  let int = '';
+  let frac = '';
+  if (pointAt <= 0) {
+    int = '0';
+    frac = '0'.repeat(-pointAt) + digits;
+  } else if (pointAt >= digits.length) {
+    int = digits + '0'.repeat(pointAt - digits.length);
+  } else {
+    int = digits.slice(0, pointAt);
+    frac = digits.slice(pointAt);
+  }
+  int = int.replace(/^0+/, '') || '0';
+  return frac ? `${int}.${frac}` : int;
+};
+
+/** 位宽判定：返回空串表示通过 */
+export const precisionReason = (raw: unknown): string => {
+  const text = normalizeNumberText(String(raw)).replace(/^-/, '');
+  if (!/^\d+(\.\d+)?$/.test(text)) {
+    return '';
+  }
+  const [intRaw, fracRaw = ''] = text.split('.');
+  const intLen = intRaw.replace(/^0+/, '').length;
+  const fracLen = fracRaw.replace(/0+$/, '').length;
+  if (intLen > MAX_INT_DIGITS) {
+    return `整数位最多 ${MAX_INT_DIGITS} 位`;
+  }
+  if (fracLen > MAX_DECIMAL_DIGITS) {
+    return `小数位最多 ${MAX_DECIMAL_DIGITS} 位`;
+  }
+  return '';
+};
+
+/** 下拉选项（名称 ⇄ 编码）：options 为 `{ code, name }` 的引擎传它，纯字符串数组的引擎可不传 */
+export interface OptionPair {
+  code: string;
+  name: string;
+}
+
+/** 校验所需的列信息（各引擎的列定义都是它的超集） */
+export interface CellRuleLike {
+  type: ColType;
+  rules?: ColRule;
+  /** 下拉选项：名称用于展示与比对，编码同样算合法输入 */
+  options?: OptionPair[];
+  /** 日期档位（白名单内） */
+  dateFormat?: string;
+}
+
+/** 候选值判定：名称或编码都算合法 */
+const isOptionHit = (list: OptionPair[], value: unknown): boolean => {
+  const text = String(value);
+  return list.some((o) => o.name === text || o.code === text);
+};
+
+/**
+ * 单格值的裸校验原因（不含列名）：逐列校验与粘贴校验共用。
+ *   - strict：保存级，额外判数值位宽（整数 ≤10 位 / 小数 ≤4 位）；
+ *   - looseDate：粘贴宽进口径，额外接受 2024/3/1 这类写法。
+ */
+export const cellReasonOf = (
+  d: CellRuleLike,
+  value: unknown,
+  options: { strict?: boolean; looseDate?: boolean } = {},
+): string => {
+  const text = String(value);
+  if (d.type === 'number') {
+    const n = Number(value);
+    if (Number.isNaN(n)) {
+      return '需为数值';
+    }
+    if (d.rules?.integer && !Number.isInteger(n)) {
+      return '需为整数';
+    }
+    if (d.rules?.min !== undefined && n < d.rules.min) {
+      return `不能小于 ${d.rules.min}`;
+    }
+    if (d.rules?.max !== undefined && n > d.rules.max) {
+      return `不能大于 ${d.rules.max}`;
+    }
+    return options.strict ? precisionReason(value) : '';
+  }
+  if (d.type === 'percent') {
+    const n = percentNumber(value);
+    if (n === null) {
+      return '需为百分比（如 12%）';
+    }
+    if (d.rules?.min !== undefined && n < d.rules.min) {
+      return `不能小于 ${d.rules.min}%`;
+    }
+    if (d.rules?.max !== undefined && n > d.rules.max) {
+      return `不能大于 ${d.rules.max}%`;
+    }
+    return options.strict ? precisionReason(value) : '';
+  }
+  if (d.type === 'date') {
+    const fmt = dateFormatOf(d);
+    if (DATE_FORMAT_PATTERN[fmt].test(text)) {
+      return '';
+    }
+    if (options.looseDate && normalizeDateByFormat(text, d)) {
+      return '';
+    }
+    return `格式应为 ${fmt}`;
+  }
+  if (d.type === 'select' && d.options?.length && !isOptionHit(d.options, value)) {
+    return `「${text}」不在可选项中`;
+  }
+  if (d.type === 'text' && text.length > MAX_TEXT_LENGTH) {
+    return `最多 ${MAX_TEXT_LENGTH} 个字符`;
+  }
+  if (d.rules?.minLen !== undefined && text.length < d.rules.minLen) {
+    return `至少 ${d.rules.minLen} 个字符`;
+  }
+  if (d.rules?.maxLen !== undefined && text.length > d.rules.maxLen) {
+    return `最多 ${d.rules.maxLen} 个字符`;
+  }
+  if (d.rules?.pattern) {
+    const re = reOf(d.rules.pattern);
+    if (re && !re.test(text)) {
+      return d.rules.patternMsg || '格式不正确';
+    }
+  }
+  return '';
+};
 
 /** 行拷贝（值都是标量，浅拷贝一层即够） */
 export const cloneRows = <T extends BiRowLike>(rows: readonly T[]): T[] => rows.map((r) => ({ ...r }));

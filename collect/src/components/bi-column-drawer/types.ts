@@ -37,15 +37,24 @@ export interface ColumnCaps {
   remove?: boolean;
   /** 是否显示「显示」开关，默认显示 */
   visible?: boolean;
+  /**
+   * 下拉选项是否带「编码」列（名称 ⇄ 编码双列）。
+   * 目前只有 vxe 打开：它按 Univer 口径存 `{ code, name }`，单元格存名称、提交换编码；
+   * vtable 仍是纯名称数组，不打开即可保持原样。
+   */
+  optionCode?: boolean;
 }
 
 /** 抽屉确认后交给各引擎回写的草稿（空值已裁掉） */
-export interface ColumnDraft extends BiColLike {
+export interface ColumnDraft extends Omit<BiColLike, 'options'> {
   label: string;
   type: ColType;
   required: boolean;
   visible: boolean;
+  /** 选项名称（单元格里存的就是它；与 optionCodes 按下标一一对应） */
   options?: string[];
+  /** 选项编码（仅 optionCode 能力打开时有值；缺省时各引擎自行生成） */
+  optionCodes?: string[];
   rules?: ColRule;
   cross?: CrossRule[];
 }
@@ -55,6 +64,7 @@ export interface DraftState extends ColumnDraft {
   /** 物理字段名草稿（编辑模式初值取原 field；改名由父级按它迁移数据） */
   fieldName: string;
   options: string[];
+  optionCodes: string[];
   rules: ColRule;
   cross: CrossRule[];
 }

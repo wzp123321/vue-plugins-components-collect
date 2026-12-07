@@ -1,32 +1,22 @@
 // 单元格校验：规则全部来自列定义（ColDef.required / rules / cross），本层只负责执行与汇总。
-// 支持：必填 / 数值区间 / 长度 / 正则 / 列内唯一 / 跨列（≥、≤、=、条件必填）。
+// 支持：必填 / 数值区间 / 长度 / 正则 / 列内唯一 / 跨列（≥、≤、=、条件必填）/ 项目类列完整性。
 // 设计要点：
 // - 空值一律跳过非必填规则（没填不该报"格式错"，只该由 required 报"必填"）
 // - errKey 形如 `${rowId}__${field}`，rowId 由 uid() 生成、只含 URI 安全字符，故可用 __ 拼接
 // - 唯一性校验需要全列计数：单格校验时按需建一次该列索引；revalidateAll 时按列预建并复用，
 //   避免 1 万行 × 1 万格退化成 O(n²)
+// - 「这个值合不合格」的判断统一交给 utils/bi-entry.ts 的 cellReasonOf（与 Univer 录入台同一份），
+//   本层只负责加列名前缀、维护错误表，以及 unique / 跨列这两类需要上下文才能判的规则
 import { reactive, computed } from 'vue';
-import { crossError, isBlank } from '@/utils/bi-entry';
+import { cellReasonOf, crossError, isBlank } from '@/utils/bi-entry';
+import { isPickerValue, pickerPlain, PICKER_META, type PickerType } from '@/components/bi-fill-grid/src/utils/project-data';
 import type { ColDef, Row } from '../types';
 
 /** 列内值计数索引（值 → 出现次数），仅供 unique 规则使用 */
 type DupMap = Map<string, number>;
 
-// 正则编译带缓存：同一列每次校验都 new RegExp 在大表逐格校验时开销可观
-const reCache = new Map<string, RegExp | null>();
-const reOf = (src: string): RegExp | null => {
-  if (reCache.has(src)) return reCache.get(src) ?? null;
-  let re: RegExp | null = null;
-  try {
-    re = new RegExp(src);
-  } catch {
-    re = null;
-  }
-  reCache.set(src, re);
-  return re;
-};
-
-const NO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** 需要双击弹选择框的列类型 */
+const isPickerType = (type: string): type is PickerType => type === 'project' || type === 'projectZone';
 
 /**
  * 行主键读取助手。
@@ -49,7 +39,7 @@ const rowIdOf = (r?: { __id: string } | null): string => {
  * 关键性能约定：唯一性校验需全列计数，单格校验按需建一次该列索引，revalidateAll/validateRow 时
  * 按列预建并复用，避免 1 万行 × 1 万格退化成 O(n²)。
  *
- * @param deps 依赖注入：getColumnDefs / getRows / labelOf / firstVisibleField，借此与 core 解耦
+ * @param deps 依赖注入：getColumnDefs / getRows / labelOf，借此与 core 解耦
  */
 export const useCellValidation = (deps: {
   getColumnDefs: () => ColDef[];
@@ -74,11 +64,20 @@ export const useCellValidation = (deps: {
     return m;
   };
 
+  /** 项目 / 项目分区：值必须是带齐 id / code / name 的业务对象（只填了名字等于没选） */
+  const pickerReason = (type: PickerType, value: unknown): string => {
+    if (!isPickerValue(type, value)) return '';
+    const meta = PICKER_META[type];
+    const plain = pickerPlain(value);
+    if (!plain[meta.idKey] || !plain[meta.codeKey] || !plain[meta.nameKey]) return '请从弹出的列表中选择';
+    return '';
+  };
+
   /**
    * 校验单格：执行完整规则链并写/清错误表。
-   * ctx.dup 供 revalidateAll 复用同一次建好的列索引；不传则按需建（单格编辑路径）。
+   * ctx.dup 供 revalidateAll 复用同一次建好的列索引；ctx.strict 为保存级档位（判数值位宽）。
    */
-  const validateCell = (row: Row, field: string, ctx?: { dup?: Map<string, DupMap> }) => {
+  const validateCell = (row: Row, field: string, ctx?: { dup?: Map<string, DupMap>; strict?: boolean }) => {
     const key = errKey(rowIdOf(row), field);
     const def = getColumnDefs().find((d) => d.field === field);
     if (!def) {
@@ -90,30 +89,21 @@ export const useCellValidation = (deps: {
       if (def.required && isBlank(value)) return `${def.label}必填`;
       if (isBlank(value)) return '';
       const rules = def.rules;
-      if (def.type === 'number') {
-        const n = Number(value);
-        if (Number.isNaN(n)) return `${def.label}需为数值`;
-        // 整数规则：共享列配置抽屉里三种列类型都开放了这个开关，口径必须三套一致
-        if (rules?.integer && !Number.isInteger(n)) return `${def.label}需为整数`;
-        if (rules?.min !== undefined && n < rules.min) return `${def.label}不能小于 ${rules.min}`;
-        if (rules?.max !== undefined && n > rules.max) return `${def.label}不能大于 ${rules.max}`;
+      if (isPickerType(def.type)) {
+        const reason = pickerReason(def.type, value);
+        if (reason) return `${def.label}${reason}`;
+        if (rules?.unique) {
+          const map = ctx?.dup?.get(field) ?? buildDupMap(field);
+          if ((map.get(String(value)) ?? 0) > 1) return `${def.label}重复`;
+        }
+        return crossError(row, def, value, labelOf);
       }
-      if (def.type === 'date' && !NO_DATE.test(String(value))) return `${def.label}格式应为 YYYY-MM-DD`;
-      const s = String(value);
-      // 下拉列必须落在 options 内：手工编辑走 el-select 天然合法，但导入/粘贴是能写入任意文本的入口，
-      // 不拦会让标签渲染与下拉编辑器同时异常，等于把脏数据放行到提交
-      if (def.type === 'select' && def.options?.length && !def.options.includes(s)) {
-        return `${def.label}「${s}」不在可选项中`;
-      }
-      if (rules?.minLen !== undefined && s.length < rules.minLen) return `${def.label}至少 ${rules.minLen} 个字符`;
-      if (rules?.maxLen !== undefined && s.length > rules.maxLen) return `${def.label}最多 ${rules.maxLen} 个字符`;
-      if (rules?.pattern) {
-        const re = reOf(rules.pattern);
-        if (re && !re.test(s)) return rules.patternMsg || `${def.label}格式不正确`;
-      }
+      // 数值 / 百分比 / 日期 / 下拉 / 长度 / 正则：裸原因与 Univer 录入台同一份实现
+      const reason = cellReasonOf(def, value, { strict: ctx?.strict });
+      if (reason) return `${def.label}${reason}`;
       if (rules?.unique) {
         const map = ctx?.dup?.get(field) ?? buildDupMap(field);
-        if ((map.get(String(value)) ?? 0) > 1) return `${def.label}「${s}」重复`;
+        if ((map.get(String(value)) ?? 0) > 1) return `${def.label}「${String(value)}」重复`;
       }
       return crossError(row, def, value, labelOf);
     })();
@@ -121,8 +111,12 @@ export const useCellValidation = (deps: {
     else delete cellErrors[key];
   };
 
-  /** 全量重校：清空错误表后按当前列结构逐行逐格校验（列结构变更/撤销恢复后调用） */
-  const revalidateAll = () => {
+  /**
+   * 全量重校：清空错误表后按当前列结构逐行逐格校验（列结构变更/撤销恢复后调用）。
+   * @param strict 保存级档位：额外的数值位宽判定（整数 ≤10 位 / 小数 ≤4 位）。录入过程用 false，
+   *   提交前用 true —— 位宽是"存不进去后端"的问题，不该在录入一半时就打断用户。
+   */
+  const revalidateAll = (strict = false) => {
     Object.keys(cellErrors).forEach((k) => {
       delete cellErrors[k];
     });
@@ -133,7 +127,7 @@ export const useCellValidation = (deps: {
     defs.forEach((d) => {
       if (d.rules?.unique) dup.set(d.field, buildDupMap(d.field));
     });
-    const ctx = { dup };
+    const ctx = { dup, strict };
     getRows().forEach((r) => {
       defs.forEach((d) => validateCell(r, d.field, ctx));
     });

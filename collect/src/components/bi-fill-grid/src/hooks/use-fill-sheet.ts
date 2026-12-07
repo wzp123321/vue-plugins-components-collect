@@ -21,8 +21,10 @@
 import { ref, shallowRef } from 'vue';
 import { DataValidationRenderMode, createUniver, IConfigService, LocaleType, mergeLocales, defaultTheme } from '@univerjs/presets';
 import {
+  AFTER_CELL_EDIT,
   SHEETS_NUMFMT_PLUGIN_CONFIG_KEY,
   SHEETS_UI_PLUGIN_CONFIG_KEY,
+  SheetInterceptorService,
   UniverSheetsCorePreset,
 } from '@univerjs/preset-sheets-core';
 import UniverCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN';
@@ -60,9 +62,14 @@ import {
   type EntryRecord,
 } from '../utils/schema';
 import { isPickerValue, type PickerType, type PickerValue } from '../utils/project-data';
-import { useUniverMenu } from './univer-menu';
+import { useUniverMenu, type MenuModeState } from './univer-menu';
 import type { FillSelection } from '../../types';
-import type { UApi, UIRange, USheet, UWorkbook } from '../utils/univer-types';
+import type { UApi, UIRange, USheet, USheetInterceptorService, UWorkbook } from '../utils/univer-types';
+
+/** univer 内部 injector 的最小读取面（服务按 token 取，不引完整类型） */
+interface InjectorLike {
+  get: (token: unknown) => unknown;
+}
 
 /**
  * Univer 主题：整体替换（ThemeService 不合并，必须全量透传 official defaultTheme）。
@@ -123,7 +130,7 @@ const CLICK_SLOP_PX = 4;
  * 创建并托管 Univer 实例。
  * 返回的读写方法全部是命令式的（内部读 Facade API），调用方不必关心实例细节。
  */
-export const useFillSheet = () => {
+export const useFillSheet = (options: { getMode?: () => MenuModeState } = {}) => {
   // Univer 实例与 API：绝不能进 ref/reactive（会代理内部模型导致渲染异常）
   let univerInstance: { dispose: () => void } | null = null;
   let apiInstance: UApi | null = null;
@@ -131,8 +138,12 @@ export const useFillSheet = () => {
   let workbookRef: UWorkbook | null = null;
   /** 画布容器：用来挂指针监听（判断"这次到底是不是一次点击"） */
   let containerEl: HTMLElement | null = null;
-  /** 本次按下的位置；pointerup 时用来算位移 */
-  let pointerStart: { x: number; y: number } | null = null;
+  /**
+   * 本次按下的位置与按键；pointerup 时用来算位移、并排除右键。
+   * 右键在 canvas 上同样会产生 pointerdown / pointerup，不记按键会把「右键表头」也算成一次点击，
+   * 于是右键菜单刚弹出就被打开列设置抽屉（实测：右键那一刻 el-drawer 已经 open）。
+   */
+  let pointerStart: { x: number; y: number; button: number } | null = null;
   /**
    * "用户点中了某一格"的订阅者（页面用它弹下拉列表、弹院区选择框）。
    *
@@ -145,13 +156,19 @@ export const useFillSheet = () => {
    * 再读当前选区左上角那一格。不依赖 Univer 内部事件时序，也天然排除拖选 / 拖填充柄。
    */
   let cellPickCb: ((params: { row: number; column: number }) => void) | null = null;
+  /** 单元格编辑拦截器的清理函数：卸载时释放，避免拦截器残留 */
+  let cellEditCleanup: (() => void) | null = null;
   const ready = ref(false);
   const sheet = shallowRef<USheet | null>(null);
   const selection = ref<FillSelection | null>(null);
   /** 命令执行计数：每有数据/结构变更自增一次，供上层用 watch 触发重算 */
   const revision = ref(0);
   /** 右键菜单裁剪与命令守卫：回调由上层注册，install 在建表后调用 */
-  const menu = useUniverMenu(() => sheet.value, () => selection.value);
+  const menu = useUniverMenu(
+    () => sheet.value,
+    () => selection.value,
+    options.getMode ?? (() => ({ view: false, editable: true })),
+  );
 
   /**
    * 松手认定成"点击"后，把这次点中的格报给订阅者。
@@ -214,19 +231,58 @@ export const useFillSheet = () => {
   });
 
   // ===================== 指针监听：区分「点击」与「拖拽」 =====================
-  /** 记录按下的起点；松手时算位移，位移超阈值就标记"这次是拖拽" */
+  /** 记录按下的起点与按键；松手时算位移，位移超阈值就标记"这次是拖拽" */
   const onPointerDown = (e: PointerEvent) => {
-    pointerStart = { x: e.clientX, y: e.clientY };
+    pointerStart = { x: e.clientX, y: e.clientY, button: e.button };
   };
   const onPointerUp = (e: PointerEvent) => {
     const start = pointerStart;
     pointerStart = null;
     if (!start) return;
+    // 仅左键（主键）算点击：右键留给上下文菜单，中键 / 侧键不产生业务动作
+    if (start.button !== 0) return;
     if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > CLICK_SLOP_PX) return;
     emitCellClick();
   };
   const onPointerCancel = () => {
     pointerStart = null;
+  };
+
+  // ===================== 单元格编辑提交归一 =====================
+  /**
+   * 编辑提交的单元格数据归一。
+   * Univer 会把「在已有内容后追加输入」判成富文本，落成 `{ p: 富文本快照, v: null }`，
+   * 此后按 v 读值会整列读空（保存草稿少字段、校验误报必填）。这里转回纯文本并保留 s 样式，
+   * 与「空单元格直接输入」的口径一致。
+   */
+  const normalizeEditedCell = (cell: unknown): unknown => {
+    const source = cell as { p?: { body?: { dataStream?: string } } | null; v?: unknown } | null | undefined;
+    if (!source || (source.v !== null && source.v !== undefined) || !source.p?.body) return cell;
+    const text = String(source.p.body.dataStream ?? '').replace(/(\r\n)+$/, '');
+    // 内容为空时 v / p 都是 null，无需处理
+    if (!text) return cell;
+    return { ...source, p: null, v: text };
+  };
+
+  /**
+   * 注册单元格编辑提交拦截（AFTER_CELL_EDIT）。
+   * 拦截器服务与 Univer 必须是同一个包实例，这里从 preset-sheets-core 取（它 re-export 了 @univerjs/sheets），
+   * 与 buildWorkbookData 用的实例同源。
+   */
+  const installCellEditNormalizer = (injector: InjectorLike | undefined) => {
+    const service = injector?.get(SheetInterceptorService) as USheetInterceptorService | undefined;
+    if (!service?.writeCellInterceptor) return;
+    try {
+      cellEditCleanup =
+        service.writeCellInterceptor.intercept(AFTER_CELL_EDIT, {
+          // 内置默认拦截器优先级为 -1，这里用 0 保证先执行并直接返回归一结果
+          priority: 0,
+          handler: (cell) => normalizeEditedCell(cell),
+        }) ?? null;
+    } catch {
+      // 拦截器不可用时退化为原始行为（仅在「追加输入」场景丢值），不影响其它录入
+      cellEditCleanup = null;
+    }
   };
 
   /** 初始化：挂载容器，实例化 Univer 并创建空工作簿 */
@@ -301,7 +357,12 @@ export const useFillSheet = () => {
     );
     configService?.setConfig(SHEETS_NUMFMT_PLUGIN_CONFIG_KEY, { disableTextFormatAlert: true }, { merge: true });
     // 右键菜单裁剪与命令守卫（见 univer-menu.ts）：建表、插件注册完成后再装
-    menu.install({ injector: injectorGetter?.call(univer), configService });
+    menu.install({
+      injector: injectorGetter?.call(univer) as InjectorLike | undefined,
+      configService,
+    });
+    // 单元格编辑提交归一：把「追加输入」产生的富文本落值转回纯文本
+    installCellEditNormalizer(injectorGetter?.call(univer) as InjectorLike | undefined);
 
     // 选区变化：刷新状态栏（A1 地址 / 尺寸 / 值矩阵）
     workbook.onSelectionChange((ranges) => {
@@ -332,6 +393,8 @@ export const useFillSheet = () => {
       window.clearTimeout(commandTimer);
       commandTimer = null;
     }
+    cellEditCleanup?.();
+    cellEditCleanup = null;
     menu.dispose();
     containerEl?.removeEventListener('pointerdown', onPointerDown, true);
     window.removeEventListener('pointerup', onPointerUp, true);
@@ -490,11 +553,16 @@ export const useFillSheet = () => {
    *    2. 行数涨过覆盖范围要 remove 重建，会清掉用户已设的筛选条件。
    *    这两点都是"范围不能越界"的必然结果。
    */
-  const ensureFilter = () => {
+  const ensureFilter = (enabled = true) => {
     const ws = sheet.value;
     if (!ws) return;
-    const rowCount = Math.max(HEADER_ROW + 1, ws.getMaxRows());
     const existing = ws.getFilter();
+    // 查看态不提供筛选入口：移除已有筛选区后直接返回，表头上不留漏斗图标
+    if (!enabled) {
+      existing?.remove();
+      return;
+    }
+    const rowCount = Math.max(HEADER_ROW + 1, ws.getMaxRows());
     if (existing) {
       const r = existing.getRange().getRange();
       if (r.endColumn >= SHEET_COLUMN_COUNT - 1 && r.endRow >= rowCount - 1) return;
@@ -503,6 +571,45 @@ export const useFillSheet = () => {
     }
     if (rowCount <= HEADER_ROW + 1) return;
     ws.getRange(0, 0, rowCount, SHEET_COLUMN_COUNT).createFilter();
+  };
+
+  /**
+   * 结束单元格编辑并提交当前输入。
+   * 宿主保存 / 提交前必须先 await 它再取数，否则「编辑框仍聚焦时点保存」读到的是上一次落格的值。
+   * 提交后落格可能滞后一拍，故再等两个宏任务，保证随后的 readRecords 拿到最新值。
+   */
+  const endEditing = async (): Promise<void> => {
+    const wb = workbookRef;
+    if (!wb) return;
+    if (wb.isCellEditing?.()) {
+      await wb.endEditingAsync?.(true);
+    }
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 0);
+    });
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 0);
+    });
+  };
+
+  /**
+   * 关闭选区渲染（查看态）：去掉蓝框与行列头高亮。
+   * render 单元可能晚于建表就绪，连续几帧重试直至生效；服务内部按上下文去重，多次调用无副作用。
+   */
+  const disableSelectionRender = () => {
+    let remain = 6;
+    const apply = () => {
+      const wb = workbookRef;
+      if (!wb) return;
+      try {
+        wb.disableSelection?.();
+      } catch {
+        return;
+      }
+      remain -= 1;
+      if (remain > 0) window.requestAnimationFrame(apply);
+    };
+    window.requestAnimationFrame(apply);
   };
 
   /** 表头必填星号：固定红，明暗底都够读；不随主题切换重下发 */
@@ -810,6 +917,10 @@ export const useFillSheet = () => {
     onDeleteColumnRequest: menu.onDeleteColumnRequest,
     onInsertRowRequest: menu.onInsertRowRequest,
     onDeleteRowRequest: menu.onDeleteRowRequest,
+    onCopyRequest: menu.onCopyRequest,
+    onPasteRequest: menu.onPasteRequest,
+    /** 形态切换后重裁剪右键菜单 */
+    refreshMenu: menu.refresh,
     getPickerValue,
     setPickerCell,
     ensureFilter,
@@ -823,6 +934,8 @@ export const useFillSheet = () => {
     focusCell,
     clearSelection,
     selectionOrigin,
+    endEditing,
+    disableSelectionRender,
   };
 };
 

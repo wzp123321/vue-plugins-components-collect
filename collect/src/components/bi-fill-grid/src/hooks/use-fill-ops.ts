@@ -8,9 +8,14 @@
 // ============================================================================
 import type { Ref } from 'vue';
 import {
+  DATE_FORMATS,
+  MAX_OPTION_COUNT,
+  OPTION_CODE_PATTERN,
   SHEET_COLUMN_COUNT,
+  compactRules,
   emptyValueFor,
   isBlank,
+  isDateFormat,
   isOptionType,
   isPickerType,
   optionNames,
@@ -63,6 +68,10 @@ export interface ColumnInput {
   rules?: ColRule;
   cross?: CrossRule[];
   dateFormat?: string;
+  /** 数值下限（null / undefined 表示不限制；显式传 null 会清掉旧值） */
+  min?: number | null;
+  /** 数值上限（同上） */
+  max?: number | null;
   /** 默认值（仅作列配置记录，新增行不预填） */
   defaultValue?: unknown;
 }
@@ -76,9 +85,23 @@ export interface FillOpsOptions {
   isTypeLocked: () => boolean;
 }
 
+/**
+ * 把数值范围并入列规则：null / undefined 表示「不限制」，并显式删除旧值。
+ * 范围走独立入参而不是塞进 rules，是为了让「清空范围」有明确的删除语义
+ * （对象展开里 undefined 不会删除键，直接覆盖 rules 又会冲掉 unique / pattern 等其它规则）。
+ */
+const withRange = (rules: ColRule | undefined, min?: number | null, max?: number | null): ColRule | undefined => {
+  const next: ColRule = { ...(rules ?? {}) };
+  if (min === null || min === undefined) delete next.min;
+  else next.min = min;
+  if (max === null || max === undefined) delete next.max;
+  else next.max = max;
+  return compactRules(next);
+};
+
 /** dataFormat → 内部列类型 + 规则（number + percent 走内部 percent，integer 落到 rules.integer） */
 const buildColDef = (input: ColumnInput, field: string): ColDef => {
-  const { type, rules } = resolveDataFormat(input.type, input.dataFormat, input.rules);
+  const { type, rules } = resolveDataFormat(input.type, input.dataFormat, withRange(input.rules, input.min, input.max));
   return {
     field,
     label: input.label.trim(),
@@ -163,28 +186,50 @@ export const useFillOps = (options: FillOpsOptions) => {
   /** 新增列：追加到末尾 */
   const addColumn = (input: ColumnInput): OpResult => insertColumnAt(-1, input);
 
-  /** 改列定义（名称 / 类型 / 必填 / 选项 / 可见性 / 物理字段名 / 默认值）；宽度沿用原值 */
-  const updateColumn = (field: string, patch: Partial<ColDef> & { dataFormat?: FillNumberFormat }): OpResult => {
+  /**
+   * 表头右键「插入列」：直接插一列默认文本列，不弹列设置抽屉。
+   *
+   * 右键是快速结构操作，列名用占位（`新列N`）即可 —— 用户随后点表头打开列设置改名 / 改类型。
+   * 真实失败只剩「列数已达上限」（占位列名撞名会自动顺延，文本类型也不占项目 / 分区槽位），
+   * 与删除列同一口径：调用方按 OpResult 自行处理，组件不弹全局提示。
+   */
+  const insertDefaultColumn = (index: number): OpResult => {
+    const used = new Set(defs.value.map((d) => d.label));
+    let seq = defs.value.length + 1;
+    while (used.has(`新列${seq}`)) seq += 1;
+    return insertColumnAt(index, { label: `新列${seq}`, type: 'text' });
+  };
+
+  /** 改列定义（名称 / 类型 / 必填 / 选项 / 可见性 / 物理字段名 / 默认值 / 数值范围）；宽度沿用原值 */
+  const updateColumn = (
+    field: string,
+    patch: Partial<ColDef> & { dataFormat?: FillNumberFormat; min?: number | null; max?: number | null },
+  ): OpResult => {
     const prev = defs.value.find((d) => d.field === field);
     if (!prev) return { ok: false, message: '列不存在' };
-    const wanted = patch.field?.trim() ?? '';
+    const { dataFormat, min, max, ...rest } = patch;
+    const wanted = rest.field?.trim() ?? '';
     const renaming = !!wanted && wanted !== field;
     // 项目 / 项目分区列的物理字段名与列类型由数据契约固定（行结构恒为固定三字段），任何状态下都不许改
-    if (isPickerType(prev.type) && ((patch.type && patch.type !== prev.type) || renaming)) {
+    if (isPickerType(prev.type) && ((rest.type && rest.type !== prev.type) || renaming)) {
       return { ok: false, message: `${typeLabel[prev.type]}列的物理字段名与列类型固定，不可修改` };
     }
-    if (options.isTypeLocked() && ((patch.type && patch.type !== prev.type) || renaming)) {
+    if (options.isTypeLocked() && ((rest.type && rest.type !== prev.type) || renaming)) {
       return { ok: false, message: '表单已发布，列类型与物理字段名不可修改' };
     }
-    // dataFormat 落到内部类型 / 规则上（不直接写进 ColDef）
-    const dataFormat = patch.dataFormat;
-    const nextPatch: Partial<ColDef> = { ...patch };
-    delete (nextPatch as { dataFormat?: FillNumberFormat }).dataFormat;
-    if (dataFormat && prev.type !== 'percent') {
-      const resolved = resolveDataFormat('number', dataFormat, patch.rules ?? prev.rules);
-      nextPatch.type = resolved.type;
-      nextPatch.rules = { ...(resolved.rules ?? {}) };
-      if (dataFormat === 'decimal') delete nextPatch.rules.integer;
+    // dataFormat / min / max 落到内部类型 / 规则上（不直接写进 ColDef）
+    const nextPatch: Partial<ColDef> = { ...rest };
+    const nextType = rest.type ?? prev.type;
+    if (nextType === 'number' || nextType === 'percent') {
+      if (dataFormat && prev.type !== 'percent') {
+        const base = withRange(rest.rules ?? prev.rules, min, max);
+        const resolved = resolveDataFormat('number', dataFormat, base);
+        nextPatch.type = resolved.type;
+        nextPatch.rules = { ...(resolved.rules ?? {}) };
+        if (dataFormat === 'decimal') delete nextPatch.rules.integer;
+      } else {
+        nextPatch.rules = withRange(rest.rules ?? prev.rules, min, max);
+      }
     }
     if (nextPatch.type && pickerTaken(nextPatch.type, field)) {
       return { ok: false, message: `已存在${typeLabel[nextPatch.type]}列，不能重复设置` };
@@ -238,7 +283,11 @@ export const useFillOps = (options: FillOpsOptions) => {
   };
 
   // ===================== 列校验 =====================
-  /** 列结构校验：列数上限、字段名重复、项目 / 分区列重复 */
+  /**
+   * 列结构校验（口径对齐 hlms 数据填报）：
+   * 列数上限、列名非空、物理字段名格式与重复、项目类列固定字段名、
+   * 项目 / 分区各最多一列、数值范围 min≤max、日期格式白名单、下拉选项编码 / 名称。
+   */
   const validateColumns = (): FillValidationResult => {
     const errors: FillError[] = [];
     if (defs.value.length > MAX_FILL_COLUMNS) {
@@ -250,10 +299,63 @@ export const useFillOps = (options: FillOpsOptions) => {
     }
     const seen = new Set<string>();
     defs.value.forEach((d) => {
+      const label = String(d.label ?? '').trim() || d.field;
+      if (!String(d.label ?? '').trim()) {
+        errors.push({ rowId: '', fieldId: d.field, message: '列名不能为空' });
+      }
+      if (!FIELD_NAME_PATTERN.test(d.field)) {
+        errors.push({
+          rowId: '',
+          fieldId: d.field,
+          message: `${label}的物理字段名不合法（需字母或下划线开头，只含字母、数字、下划线）`,
+        });
+      }
       if (seen.has(d.field)) {
         errors.push({ rowId: '', fieldId: d.field, message: `物理字段名「${d.field}」重复` });
       }
       seen.add(d.field);
+      // 项目 / 分区列的物理字段名由行结构固定，改了会让整列读空
+      const fixed = pickerFixedField(d.type);
+      if (fixed && d.field !== fixed) {
+        errors.push({ rowId: '', fieldId: d.field, message: `${typeLabel[d.type]}列的物理字段名必须为 ${fixed}` });
+      }
+      if (d.type === 'number' || d.type === 'percent') {
+        const min = d.rules?.min;
+        const max = d.rules?.max;
+        if (min !== undefined && max !== undefined && min > max) {
+          errors.push({ rowId: '', fieldId: d.field, message: `${label}的最小值不能大于最大值` });
+        }
+      }
+      if (d.type === 'date' && !isDateFormat(d.dateFormat)) {
+        errors.push({
+          rowId: '',
+          fieldId: d.field,
+          message: `${label}的日期格式不合法，仅支持 ${DATE_FORMATS.join(' / ')}`,
+        });
+      }
+      if (isOptionType(d.type)) {
+        const opts = d.options ?? [];
+        if (opts.length > MAX_OPTION_COUNT) {
+          errors.push({ rowId: '', fieldId: d.field, message: `${label}的下拉选项不能超过 ${MAX_OPTION_COUNT} 条` });
+        }
+        const codes = new Set<string>();
+        opts.forEach((o) => {
+          if (!OPTION_CODE_PATTERN.test(o.code)) {
+            errors.push({
+              rowId: '',
+              fieldId: d.field,
+              message: `${label}的选项编码「${o.code}」不合法（字母、数字、下划线，1~20 位）`,
+            });
+          }
+          if (codes.has(o.code)) {
+            errors.push({ rowId: '', fieldId: d.field, message: `${label}的选项编码「${o.code}」重复` });
+          }
+          if (!String(o.name ?? '').trim()) {
+            errors.push({ rowId: '', fieldId: d.field, message: `${label}存在名称为空的选项` });
+          }
+          codes.add(o.code);
+        });
+      }
     });
     (['project', 'projectZone'] as ColType[]).forEach((type) => {
       const dup = pickerTaken(type);
@@ -265,6 +367,7 @@ export const useFillOps = (options: FillOpsOptions) => {
   return {
     addColumn,
     insertColumnAt,
+    insertDefaultColumn,
     nextColumnField,
     updateColumn,
     removeColumn,

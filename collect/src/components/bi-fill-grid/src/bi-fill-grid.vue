@@ -3,13 +3,14 @@
   ============================================================================
   本文件职责：
   1. 承载 Univer 画布挂载点、底部汇总栏（行数 / 选中 / 错误 / 选区统计）与组件根样式域；
-  2. 由 mode / editable / structureEditable 三个开关推导三形态（查看 / 设计 / 填报），
-     分支一律读 canEditCell / canEditStructure / canOperateRows，不再散判 mode；
-  3. 对外暴露宿主契约方法（列、数据、选区、形态、权限），内部装配交给 use-fill-sheet；
-  4. 保存按钮留在宿主页面，组件不提供提交入口。
+  2. 按四态 mode（create / edit / fill / view）派生权限，分支一律读
+     canEditCell / canEditStructure / canOperateRows，不再散判 mode；
+     editable / structureEditable 为显式覆盖（undefined 跟随形态），支持「设计 + 填报一体」；
+  3. 对外暴露宿主契约方法（列、数据、选区、形态、权限、结束编辑），内部装配交给 use-fill-sheet；
+  4. 保存按钮留在宿主页面，组件不提供提交入口；宿主保存前需先 await endEditing()。
 
   说明：
-    - 查看态以 DOM 级输入拦截实现（Univer OSS 1.3 没有工作表级只读权限 API）；
+    - 查看态以 DOM 级输入拦截 + 菜单清空 + 关闭选区渲染实现（Univer OSS 1.3 没有工作表级只读权限 API）；
     - 组件不弹任何全局提示，校验 / 粘贴拒绝一律以返回值或事件回传宿主。
   ============================================================================ -->
 <template>
@@ -79,6 +80,7 @@ import { useInputGuards } from './hooks/use-input-guards';
 import { LIVE_VALIDATE_LIMIT, useFillRules } from './hooks/use-fill-rules';
 import ColumnSettingDrawer from './components/column-setting-drawer.vue';
 import FillPickerDialog from './components/picker-dialog.vue';
+import { modePermissions } from '../types';
 import type { PickerType, PickerValue } from './utils/project-data';
 import type {
   FillCellDblClickPayload,
@@ -102,68 +104,98 @@ const emit = defineEmits<{
   (e: 'cell-dblclick', payload: FillCellDblClickPayload): void;
   (e: 'validation-change', errors: FillError[]): void;
   (e: 'paste-rejected', payload: FillPasteRejectedPayload): void;
+  /** 首次就绪（表格渲染完成、默认空行已写入），宿主的整块 loading 可据此关闭 */
+  (e: 'ready'): void;
 }>();
 
 const props = withDefaults(
   defineProps<{
     /** 列定义（完全按传入顺序渲染，空列名 / 已停用列不渲染） */
     columns?: FillColumn[];
-    /** 形态：view 压制其余开关，只渲染只读 */
+    /** 形态：create / edit 可改结构，fill 可录入，view 只读（权限由形态派生） */
     mode?: FillGridMode;
-    /** 单元格可录入 */
+    /** 显式覆盖「单元格可录入」；不传则按 mode 派生 */
     editable?: boolean;
-    /** 结构可编辑（列配置 / 增删列），设计态专用 */
+    /** 显式覆盖「结构可编辑」；不传则按 mode 派生（需要「既录入又能改结构」时显式传 true） */
     structureEditable?: boolean;
     /** 新建时的空业务行数 */
     defaultRows?: number;
   }>(),
-  { columns: () => [], mode: 'edit', editable: true, structureEditable: false, defaultRows: DEFAULT_DATA_ROWS },
+  /*
+   * ⚠️ editable / structureEditable 必须显式写 `default: undefined`。
+   *    它们是 Boolean 类型的 prop，而 Vue 对 Boolean 的**缺省值强制转成 false**
+   *    （"缺省即 false" 是 Boolean 转换规则，不是我们给的值），于是"不传就按形态派生"直接失效：
+   *    填报态也会算成单元格不可录入 —— 表现是粘贴链路第一行 `canEdit()` 就 return、
+   *    点击/双击/键盘操作全部被守卫拦掉，而表头菜单又照常弹，很难一眼看出是 prop 的问题。
+   */
+  { columns: () => [], mode: 'fill', defaultRows: DEFAULT_DATA_ROWS, editable: undefined, structureEditable: undefined },
 );
 
 // ===================== 形态推导 =====================
+/*
+ * 四态模型（create / edit / fill / view）与 hlms 数据填报保持一致，权限由形态派生：
+ *   create / edit → 结构可编、单元格不可录；fill → 单元格可录、结构不可编；view → 全只读。
+ * editable / structureEditable 仍保留为**显式覆盖**（undefined 时跟随形态），
+ * 用于「设计 + 填报一体」这类非常规组合，避免把宿主原有的用法锁死。
+ */
 const modeState = ref<FillGridMode>(props.mode);
-const editableState = ref(props.editable);
-const structureEditableState = ref(props.structureEditable);
-/** 已发布表单锁定列类型与物理字段名（P2 接入列抽屉后生效） */
+/** 显式覆盖值：undefined 表示按形态派生 */
+const editableOverride = ref<boolean | undefined>(props.editable);
+const structureOverride = ref<boolean | undefined>(props.structureEditable);
+/** 已发布表单锁定列类型与物理字段名 */
 const lockColumnType = ref(false);
 
-const canEditCell = computed(() => modeState.value === 'edit' && editableState.value);
-const canEditStructure = computed(() => modeState.value === 'edit' && structureEditableState.value);
+const isViewMode = computed(() => modeState.value === 'view');
+const derivedPermissions = computed(() => modePermissions(modeState.value));
+const canEditCell = computed(() => !isViewMode.value && (editableOverride.value ?? derivedPermissions.value.editable));
+const canEditStructure = computed(
+  () => !isViewMode.value && (structureOverride.value ?? derivedPermissions.value.structureEditable),
+);
 const canOperateRows = computed(() => canEditCell.value);
+
+// 网格底座：形态派生要读 canEditCell，故先于形态收尾逻辑创建
+const sheetApi = useFillSheet({
+  getMode: () => ({ view: isViewMode.value, editable: canEditCell.value, structure: canEditStructure.value }),
+});
+
+const setMode = (mode: FillGridMode) => {
+  if (modeState.value === mode) return;
+  modeState.value = mode;
+  // 形态变化会改变「右键菜单保留项 / 筛选区 / 选区渲染」，这里统一收尾
+  sheetApi.refreshMenu();
+  if (mode === 'view') {
+    sheetApi.disableSelectionRender();
+  } else {
+    sheetApi.ensureFilter(true);
+  }
+};
 
 watch(
   () => props.mode,
-  (v) => {
-    modeState.value = v;
-  },
+  (v) => setMode(v),
 );
 watch(
   () => props.editable,
   (v) => {
-    editableState.value = v;
+    editableOverride.value = v;
   },
 );
 watch(
   () => props.structureEditable,
   (v) => {
-    structureEditableState.value = v;
+    structureOverride.value = v;
   },
 );
 
-const setMode = (mode: FillGridMode) => {
-  modeState.value = mode;
-};
-
 const setPermissions = (permissions: FillPermissions) => {
-  if (permissions.editable !== undefined) editableState.value = permissions.editable;
-  if (permissions.structureEditable !== undefined) structureEditableState.value = permissions.structureEditable;
+  if (permissions.editable !== undefined) editableOverride.value = permissions.editable;
+  if (permissions.structureEditable !== undefined) structureOverride.value = permissions.structureEditable;
   if (permissions.lockColumnType !== undefined) lockColumnType.value = permissions.lockColumnType;
 };
 
 // ===================== 网格底座 =====================
 const rootRef = ref<HTMLElement>();
 const containerRef = ref<HTMLElement>();
-const sheetApi = useFillSheet();
 const defs = ref<ColDef[]>(toColDefs(props.columns));
 
 /** 行标识：Univer 没有行对象，用并列数组维护 rowId ⇄ 数据行下标 */
@@ -193,7 +225,8 @@ const applyChrome = () => {
   sheetApi.applyColumnFormats(defs.value);
   sheetApi.applyDataValidation(defs.value);
   sheetApi.applyFreeze(false);
-  sheetApi.ensureFilter();
+  // 查看态不建筛选区：表头上不留漏斗图标，也不提供任何筛选入口
+  sheetApi.ensureFilter(!isViewMode.value);
   releaseSelection();
 };
 
@@ -465,14 +498,20 @@ const onDrawerSubmit = ({ originalField, input }: { originalField: string | null
   emit('columns-change', getColumns());
 };
 
-/** 表头点击 / 右键插入列 / 右键删除列：统一走业务链路（同步 defs），设计态才响应 */
+/**
+ * 表头点击 / 右键插入列 / 右键删除列：统一走业务链路（同步 defs），设计态才响应。
+ * 右键插入列直接落一列默认文本列（不弹列设置抽屉）：右键是快速结构操作，改配置走点表头。
+ */
 const registerColumnInteractions = () => {
   sheetApi.onCellClick(({ row, column }) => {
     if (row !== HEADER_ROW) return;
     openColumnConfig(column);
   });
   sheetApi.onInsertColumnRequest(({ index }) => {
-    openAddColumn(index);
+    if (!canEditStructure.value) return;
+    // 只可能因列数达上限失败（占位列名撞名会自动顺延），与删除列同口径：静默不插入
+    if (!ops.insertDefaultColumn(index).ok) return;
+    emit('columns-change', getColumns());
   });
   sheetApi.onDeleteColumnRequest(({ start, count }) => {
     if (!canEditStructure.value) return;
@@ -503,6 +542,26 @@ const registerColumnInteractions = () => {
     rowIds.value = ids;
     return false;
   });
+  /*
+   * 剪贴板：复制 / 剪切前快照项目类业务对象，粘贴（Ctrl+V 与右键）统一走组件链路。
+   * Ctrl+V 的原生命令由 univer-menu 的 beforeCommandExecuted 取消，避免组件写一遍、Univer 再写一遍。
+   */
+  sheetApi.onCopyRequest(paste.snapshotSelection);
+  sheetApi.onPasteRequest(paste.applyText);
+};
+
+/**
+ * 右键前重裁剪一次菜单。
+ *
+ * 为什么必须重裁：菜单树是「多插件各自 merge + 我们事后裁剪」的，`menuChanged$` 会在建表后
+ * 继续触发若干轮（排序 / 筛选 / 格式等插件陆续注册），我们 install 时裁掉的分组可能被后续 merge
+ * 补回来，而补回来之后不保证还有下一轮 menuChanged$ 让我们再裁 —— 实测同一份代码，
+ * 填报态单元格菜单可能少掉「复制 / 剪切 / 粘贴」，也可能在表头露出「插入列 / 删除列」。
+ * 挂在自己的捕获阶段、抢在 Univer 弹出菜单之前再裁一次，结果就与形态无关地稳定。
+ */
+const onCanvasContextMenu = () => {
+  if (isViewMode.value) return;
+  sheetApi.refreshMenu();
 };
 
 // ===================== 项目 / 项目分区选择器 =====================
@@ -550,6 +609,7 @@ watch(
 const inputGuards = useInputGuards({
   getContainer: () => containerRef.value,
   canEditCell: () => canEditCell.value,
+  isViewMode: () => isViewMode.value,
   isPickerCell: () => {
     const origin = sheetApi.selectionOrigin();
     if (!origin) return false;
@@ -570,6 +630,7 @@ const destroy = () => {
   inputGuards.detach();
   paste.detach();
   containerRef.value?.removeEventListener('dblclick', onCanvasDblClick);
+  containerRef.value?.removeEventListener('contextmenu', onCanvasContextMenu, true);
   themeObserver?.disconnect();
   themeObserver = null;
   if (sheetApi.ready.value) sheetApi.destroy();
@@ -585,11 +646,15 @@ onMounted(async () => {
   registerColumnInteractions();
   paste.attach(containerRef.value);
   containerRef.value.addEventListener('dblclick', onCanvasDblClick);
+  containerRef.value.addEventListener('contextmenu', onCanvasContextMenu, true);
   syncTheme();
   themeObserver = new MutationObserver(syncTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   seedEmptyRows();
   inputGuards.attach();
+  // 查看态：去掉蓝色选区框与行列头高亮（render 单元可能晚于建表就绪，内部按帧重试）
+  if (isViewMode.value) sheetApi.disableSelectionRender();
+  emit('ready');
 });
 
 onBeforeUnmount(() => {
@@ -617,6 +682,11 @@ defineExpose({
   setPermissions,
   focusCell,
   getSelection,
+  /** 结束单元格编辑并提交：宿主保存 / 提交前必须先 await 再取数 */
+  endEditing: sheetApi.endEditing,
+  /** 打开「新增列」列设置抽屉（传下标则插入到该位置，缺省追加末尾）。
+   *  右键插入列走的是直接落默认列的快路径，需要一开始就配好列名 / 类型时用这个。 */
+  openAddColumn,
   reset,
   destroy,
 });

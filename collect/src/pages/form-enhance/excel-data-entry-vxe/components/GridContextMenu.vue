@@ -1,15 +1,37 @@
 <script setup lang="ts">
-// 右键上下文菜单（网格内右键唤出）：复制 / 粘贴 / 清空内容（对齐 Univer 右键语义）
-// 本组件只负责把菜单项点击转发给 useGridMouse 暴露的 menuAct 动作；菜单的显隐与定位由 useGridMouse 控制。
-// 行与列的增删改统一走工具条与列头单列配置抽屉，右键不提供结构操作。
-// 协作：props.mouse(GridMouse) → menu(显隐/定位样式) / menuAct(动作派发)
+// 右键上下文菜单（网格内右键唤出）
+// ---------------------------------------------------------------------------
+// 口径与 Univer 录入台一致：按**落点位置** × **形态**给不同的项，不做"一锅端"。
+//   单元格 / 行头（填报态）：复制 / 剪切 / 粘贴 · 清空内容 · 在上方插入 N 行 / 在下方插入 N 行 / 删除选中 N 行
+//   单元格 / 行头（设计态）：仅行操作（单元格不可录入，没有剪贴板语义）
+//   表头（结构可编）        ：在左侧插入列 / 在右侧插入列 / 删除选中列
+//   表头（填报态）          ：整处不弹（由协调层拦掉，不在这里判断）
+//   查看态                 ：整处不弹
+// 只有「点表头」才打开列设置抽屉；右键一律不弹抽屉（右键插列直接落一列默认文本列）。
+//
+// 协作：props.mouse(GridMouse) → menu(显隐/落点/行数) / menuAct(动作派发)
+//       props.canEditCell / canEditStructure 由页面按形态传入
+import { computed } from 'vue';
 import type { GridMouse } from '../hooks/useGridMouse';
 
 defineOptions({ name: 'GridContextMenu' });
-const props = defineProps<{ mouse: GridMouse }>();
+const props = defineProps<{
+  mouse: GridMouse;
+  canEditCell: boolean;
+  canEditStructure: boolean;
+}>();
 
-// 解构：menu 控制显隐与 fixed 定位样式；menuAct 派发具体动作（'copy'/'paste'/'clear'）
 const { menu, menuAct } = props.mouse;
+
+/** 当前落点是否为"行语义"（单元格与行头共用一套） */
+const isRowZone = computed(() => menu.zone === 'cell' || menu.zone === 'rowhead');
+/** 单元格区是否有剪贴板入口：只在可录入时给 */
+const showClipboard = computed(() => isRowZone.value && props.canEditCell);
+/** 行操作是否可用：增删行属**结构**操作（设计 / 编辑 / 填报态都能用），只有查看态不给 ——
+ *  若跟着 canEditCell 走，设计态/编辑态会弹出一个"只有边框、没有项"的空菜单。 */
+const showRowOps = computed(() => isRowZone.value && (props.canEditCell || props.canEditStructure));
+/** 表头只在结构可编时出现（不可编的路径已被协调层拦掉，这里兜底） */
+const showColOps = computed(() => menu.zone === 'header' && props.canEditStructure);
 </script>
 
 <template>
@@ -21,10 +43,37 @@ const { menu, menuAct } = props.mouse;
        （bi-entry.less 里 .dt-dlg 与 .dt-page 映射同一套 --bi-*）。 -->
   <Teleport to="body">
     <div v-if="menu.show" class="dt-menu dt-dlg" :style="menu.style" @contextmenu.prevent>
-      <div class="dt-menu-item" @click="menuAct('copy')">📋 复制</div>
-      <div class="dt-menu-item" @click="menuAct('paste')">📥 粘贴</div>
-      <div class="dt-menu-sep" />
-      <div class="dt-menu-item" @click="menuAct('clear')">🧹 清空内容</div>
+      <!-- 表头：列结构操作 -->
+      <template v-if="showColOps">
+        <div class="dt-menu-item" @click="menuAct('insert-col-left')">在左侧插入列</div>
+        <div class="dt-menu-item" @click="menuAct('insert-col-right')">在右侧插入列</div>
+        <div class="dt-menu-sep" />
+        <div class="dt-menu-item danger" @click="menuAct('delete-col')">删除选中列</div>
+      </template>
+
+      <!-- 单元格 / 行头：剪贴板 + 行操作 -->
+      <template v-else-if="isRowZone">
+        <template v-if="showClipboard">
+          <div class="dt-menu-item" @click="menuAct('copy')">📋 复制</div>
+          <div class="dt-menu-item" @click="menuAct('cut')">✂️ 剪切</div>
+          <div class="dt-menu-item" @click="menuAct('paste')">📥 粘贴</div>
+          <div class="dt-menu-sep" />
+          <div class="dt-menu-item" @click="menuAct('clear')">🧹 清空内容</div>
+          <div class="dt-menu-sep" />
+        </template>
+        <template v-if="showRowOps">
+          <div class="dt-menu-item" @click="menuAct('insert-row-above')">
+            在上方插入 {{ menu.rowCount }} 行
+          </div>
+          <div class="dt-menu-item" @click="menuAct('insert-row-below')">
+            在下方插入 {{ menu.rowCount }} 行
+          </div>
+          <div class="dt-menu-sep" />
+          <div class="dt-menu-item danger" @click="menuAct('delete-rows')">
+            删除选中 {{ menu.rowCount }} 行
+          </div>
+        </template>
+      </template>
     </div>
   </Teleport>
 </template>
@@ -33,7 +82,7 @@ const { menu, menuAct } = props.mouse;
 .dt-menu {
   position: fixed;
   z-index: 9999;
-  min-width: 150px;
+  min-width: 170px;
   background: var(--dt-panel);
   border: 1px solid var(--dt-border);
   border-radius: 10px;
@@ -49,9 +98,13 @@ html.dark .dt-menu {
   font-size: 13px;
   color: var(--dt-text);
   cursor: pointer;
+  white-space: nowrap;
 }
 .dt-menu-item:hover {
   background: var(--dt-hover);
+}
+.dt-menu-item.danger {
+  color: var(--dt-danger);
 }
 .dt-menu-sep {
   height: 1px;

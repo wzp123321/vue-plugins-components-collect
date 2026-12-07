@@ -6,15 +6,19 @@ import type { GridCore } from './useGridCore';
 /**
  * 把列类型编译为 vxe 编辑渲染器名称：number→dt-el-number、select→dt-el-select（带 options）、
  * date→dt-el-date、其余→dt-el-text。统一由 element-plus 组件实现（输入框无边框、编辑不高亮整列）。
- * 院区列不挂编辑渲染器（见 buildColumns）：双击由主组件拦截弹院区选择框，不能进文本编辑。
+ * region / project / projectZone 三类不挂编辑渲染器（见 buildColumns）：双击由主组件拦截弹选择框，
+ * 不能进文本编辑。percent 走文本编辑器（单元格里存的就是「12%」这种文本）。
  * @param d 列类型与下拉选项
  */
-const makeEditRender = (d: { type: string; options?: string[]; dateFormat?: string }) => {
+const makeEditRender = (d: { type: string; options?: { code: string; name: string }[]; dateFormat?: string }) => {
   if (d.type === 'number') return { name: 'dt-el-number' };
   if (d.type === 'select') return { name: 'dt-el-select', options: d.options ?? [] };
   if (d.type === 'date') return { name: 'dt-el-date', dateFormat: d.dateFormat };
   return { name: 'dt-el-text' };
 };
+
+/** 需要双击弹选择框的列（不挂编辑渲染器）：院区 / 项目 / 项目分区 */
+const PICKER_COL_TYPES = ['region', 'project', 'projectZone'];
 
 // 序号列固定宽；数据列基准宽来自 ColDef.width，缺省 120
 const SEQ_WIDTH = 52;
@@ -32,7 +36,12 @@ const DEFAULT_COL_WIDTH = 120;
  * @param core 核心状态实例（读取 columnDefs / visibleDefs）
  * @param tableRef vxe 实例（loadColumn / getCellElement 等）
  */
-export const useGridColumns = (core: GridCore, tableRef: Ref<any>) => {
+export const useGridColumns = (
+  core: GridCore,
+  tableRef: Ref<any>,
+  /** 当前是否允许录入：设计态 / 查看态禁止进入编辑（一处拦截所有编辑入口） */
+  canEditCell: () => boolean = () => true,
+) => {
   // ===================== 宽度自适应（表格盛满容器） =====================
   // ⚠️ 坑：vxe 列宽只认 px——% 宽会被 XEUtils.toInteger（parseInt）截断成整数百分比，8 列累计最多差 7px 缝隙；
   // 官方 fit 参数已标注"可能废弃，不要使用"。故在此把基准宽度按 body 可视宽等比换算成 px：
@@ -101,13 +110,13 @@ export const useGridColumns = (core: GridCore, tableRef: Ref<any>) => {
         filterRender: { name: 'dt-filter' },
       };
       if (d.type === 'select' && d.options?.length) {
-        col.filters = d.options.map((o) => ({ label: o, value: o, checked: false }));
+        col.filters = d.options.map((o) => ({ label: o.name, value: o.name, checked: false }));
       } else {
         col.filters = [];
       }
-      // 院区列不挂 editRender：vxe 只给配了编辑渲染器的列启编辑，去掉后双击不会进文本编辑，
-      // 主组件 @cell-dblclick 才能独占这次双击去弹院区选择框
-      if (d.type !== 'region') col.editRender = makeEditRender(d);
+      // 院区 / 项目 / 项目分区不挂 editRender：vxe 只给配了编辑渲染器的列启编辑，去掉后双击不会进文本编辑，
+      // 主组件 @cell-dblclick 才能独占这次双击去弹选择框
+      if (!PICKER_COL_TYPES.includes(d.type)) col.editRender = makeEditRender(d);
       return col;
     });
     // 连续同 group 的列汇聚到一个父表头（children）；无 group 的单列直接平铺。
@@ -134,7 +143,16 @@ export const useGridColumns = (core: GridCore, tableRef: Ref<any>) => {
   };
   const columns = computed(() => buildColumns());
 
-  const editConfig = reactive({ trigger: 'dblclick' as const, mode: 'cell' as const });
+  /*
+   * beforeEditMethod 是 vxe 唯一的编辑准入点：双击、F2、直接键入、setEditCell、
+   * 以及宿主手动 setEditRow 全部经过它。设计态 / 查看态在这里返回 false，
+   * 就不必给每个入口单独加守卫（漏一个就是一个能偷偷改数据的后门）。
+   */
+  const editConfig = reactive({
+    trigger: 'dblclick' as const,
+    mode: 'cell' as const,
+    beforeEditMethod: () => canEditCell(),
+  });
   // 键盘导航（方向键/Tab/Enter/空格/F2）全部由 useGridMouse 自管：
   // vxe OSS 方向键不感知 Shift，且其内部 selected 态与自研选区双轨运行会冲突，故显式关闭
   // ⚠️ 坑：键盘导航（方向键/Tab/Enter/空格/F2/编辑/勾选）全部由 useGridKeys 自管，故在此显式关闭 vxe 的

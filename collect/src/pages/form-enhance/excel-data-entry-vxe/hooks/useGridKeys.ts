@@ -63,9 +63,11 @@ export const useGridKeys = (
     appendRow?: () => any;
     /** 剪贴板桥（Ctrl+X 剪切时取选区 TSV），由协调层注入 */
     io: GridIO;
+    /** 当前是否允许录入（由形态派生；只读 / 设计态下所有写类快捷键不接管） */
+    canEditCell: () => boolean;
   },
 ) => {
-  const { gridBox, gridWrapper, onEscape, appendRow, io } = deps;
+  const { gridBox, gridWrapper, onEscape, appendRow, io, canEditCell } = deps;
   /** 结构性操作入撤销栈（剪切前调用，保证清空内容可撤销） */
   const snap = () => core.pushSnapshot(core.snapshotNow());
 
@@ -257,6 +259,22 @@ export const useGridKeys = (
     // gridActive=false，若把 Esc/F1 也放进守卫之后，全局键会整段失效
     const inGrid = gridActive.value || (gridWrapper.value?.contains(ae as Node) ?? false);
     if (!inGrid) return;
+
+    /*
+     * 只读 / 设计态：写类快捷键整段不接管。
+     * 拦在入口而不是逐个分支判断——写入口有「直接键入覆盖」「F2/Enter 进编辑」「Delete 清空」
+     * 「Ctrl+D/R 填充」「Ctrl+X 剪切」「Ctrl+Enter 填满选区」六处，逐处加守卫漏一个就成后门。
+     * 导航类（方向键 / Tab / Home / End / PageUp·Down / Ctrl+A 选区）仍然放行：看数据不受影响。
+     */
+    if (!canEditCell()) {
+      const writeKey = (!mod && !e.altKey && !shift && key.length === 1)
+        || key === 'delete' || key === 'backspace' || key === 'f2'
+        || (mod && (key === 'd' || key === 'r' || key === 'x' || key === 'enter' || key === 'v'));
+      if (writeKey) {
+        e.preventDefault();
+        return;
+      }
+    }
 
     // 选中格直接键入即进入编辑（覆盖模式，Excel 语义）：字母/数字/符号落到当前格并打开编辑器
     // ⚠️ 坑：必须排除 Shift——否则 Shift+Space 会在这里被当成"键入空格"吞掉（写入空格、标脏、入撤销栈），

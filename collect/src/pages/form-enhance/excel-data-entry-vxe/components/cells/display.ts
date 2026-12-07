@@ -1,11 +1,11 @@
-// 单元格显示渲染器（非编辑态）：select→彩色 tag；number→数字；region→院区名称；date→日期文本
+// 单元格显示渲染器（非编辑态）：select→彩色 tag；number→数字；region/项目→名称；date→日期文本
 // 与 cells/index.ts 的 element-plus 编辑渲染器分开注册，由 registerAllRenderers 统一挂载。
 //
 // 本文件职责：把"非编辑态"单元格的原始值，按列类型渲染成更易读的展示内容：
 //   - select：把选项值映射成稳定配色的彩色 tag（选项顺序即色板索引，保证同一选项颜色一致）；
 //   - number：空值显示空白，否则显示数字；
-//   - region：院区对象取 name（与 Univer 展示口径一致，避免显示 [object Object]）；
-//   - date：日期文本；
+//   - region / project / projectZone：取结构化对象里的 name（避免显示 [object Object]）；
+//   - date：按列档位渲染日期文本；
 //   - 其它（text）：普通文本。
 //
 // 协作模块：
@@ -14,6 +14,7 @@
 import { h } from 'vue';
 import { renderDate } from '@/utils/bi-entry';
 import { isRegionValue } from '@/pages/data-platform/univer-entry/region-data';
+import { isPickerValue, pickerNameOf, type PickerType } from '@/components/bi-fill-grid/src/utils/project-data';
 
 // select 选项色板：8 套固定配色，循环取用。顺序即"选项在列表中的索引"对应的颜色。
 const TAG_PALETTE = [
@@ -34,16 +35,18 @@ const renderCellDisplay = (renderOpts: any, params: any) => {
   const field = column.field;
   const ctype = renderOpts.ctype;
   const value = row[field];
-  // select：在可选项列表里找索引，映射到固定色板；找不到（idx=-1，例如脏数据）用末位灰
+  // select：在可选项列表里按名称找索引，映射到固定色板；找不到（idx=-1，例如脏数据）用末位灰
   if (ctype === 'select') {
-    const opts: string[] = renderOpts.options || [];
-    const idx = opts.indexOf(value);
+    const opts: { code: string; name: string }[] = renderOpts.options || [];
+    const idx = opts.findIndex((o) => o.name === value);
     const c = tagColor(idx);
     return [h('span', { class: 'dt-tag', style: { background: c.bg, color: c.fg, borderColor: c.bd } }, value || '')];
   }
-  if (ctype === 'number') {
+  if (ctype === 'number' || ctype === 'percent') {
     // 空串 / null / NaN 一律按"无值"处理（避免把非法值渲染成 NaN 文本）
-    const num = value === null || value === '' || Number.isNaN(Number(value)) ? null : Number(value);
+    if (value === null || value === '') return [h('span', { class: 'dt-num' }, '')];
+    if (ctype === 'percent') return [h('span', { class: 'dt-num dt-num-plain' }, String(value))];
+    const num = Number.isNaN(Number(value)) ? null : Number(value);
     if (num === null) return [h('span', { class: 'dt-num' }, '')];
     return [h('span', { class: 'dt-num dt-num-plain' }, String(num))];
   }
@@ -54,9 +57,17 @@ const renderCellDisplay = (renderOpts: any, params: any) => {
     else if (value != null) text = String(value);
     return [h('span', { class: 'dt-region dt-text' }, text)];
   }
+  // 项目 / 项目分区存的是 { project__id, project__code, project__name }（或 project_zone_*）
+  if (ctype === 'project' || ctype === 'projectZone') {
+    const type = ctype as PickerType;
+    let text = '';
+    if (isPickerValue(type, value)) text = pickerNameOf(type, value);
+    else if (value != null) text = String(value);
+    return [h('span', { class: 'dt-region dt-text' }, text)];
+  }
   if (ctype === 'date') return [h('span', { class: 'dt-date' }, renderDate(value, renderOpts.dateFormat))];
   // 兜底：文本等其它类型，null/undefined 渲染为空串；
-  // 列类型由 region 改成 text 后残留的院区对象仍显示 name，避免出现 [object Object]
+  // 列类型改过之后残留的结构化对象仍显示 name，避免出现 [object Object]
   let text = '';
   if (value != null) text = isRegionValue(value) ? value.name : String(value);
   return [h('span', { class: 'dt-text' }, text)];

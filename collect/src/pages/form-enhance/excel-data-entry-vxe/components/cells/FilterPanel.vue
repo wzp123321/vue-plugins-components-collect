@@ -17,7 +17,10 @@ const props = defineProps<{ column: any }>();
 // 列类型来自 buildColumns 写入的 cellRender.ctype（vxe 的 ColumnInfo 会原样保留 cellRender）
 const ctype = computed(() => props.column?.cellRender?.ctype as string | undefined);
 const isSelect = computed(() => ctype.value === 'select');
-const options = computed<string[]>(() => props.column?.cellRender?.options ?? []);
+const options = computed<string[]>(() => {
+  const list = props.column?.cellRender?.options;
+  return Array.isArray(list) ? list.map((o: any) => (typeof o === 'string' ? o : o.name)) : [];
+});
 
 const text = ref('');
 const picked = ref<string[]>([]);

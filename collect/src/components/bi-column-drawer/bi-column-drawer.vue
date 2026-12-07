@@ -64,9 +64,26 @@
           <template v-if="showOptions">
             <el-form-item label="下拉选项">
               <div class="bcd-list">
-                <div v-for="(_, i) in draft.options" :key="i" class="bcd-list__row">
+                <div class="bcd-list__head" :class="{ 'bcd-list__head--code': caps.optionCode }">
+                  <span v-if="draft.options.length > 1" class="bcd-list__idx" />
+                  <span>选项名称</span>
+                  <span v-if="caps.optionCode">编码（提交用）</span>
+                  <span class="bcd-list__headbtn" />
+                </div>
+                <div
+                  v-for="(_, i) in draft.options"
+                  :key="i"
+                  class="bcd-list__row"
+                  :class="{ 'bcd-list__row--code': caps.optionCode }"
+                >
                   <span v-if="draft.options.length > 1" class="bcd-list__idx">{{ i + 1 }}</span>
-                  <el-input v-model="draft.options[i]" placeholder="选项文本" />
+                  <el-input v-model="draft.options[i]" placeholder="选项文本" maxlength="50" />
+                  <el-input
+                    v-if="caps.optionCode"
+                    v-model="draft.optionCodes[i]"
+                    placeholder="如 dept_01"
+                    maxlength="20"
+                  />
                   <el-button
                     class="bcd-iconbtn"
                     text
@@ -80,6 +97,9 @@
                 <button type="button" class="bcd-addrow" @click="addOption">＋ 添加选项</button>
               </div>
             </el-form-item>
+            <p v-if="caps.optionCode" class="bcd-note">
+              单元格里显示名称；对外提交时换成编码。编码限字母 / 数字 / 下划线，1~20 位，不能重复。
+            </p>
           </template>
 
           <template v-else-if="draft.type === 'number' || draft.type === 'percent'">
@@ -100,11 +120,13 @@
 
           <template v-else-if="draft.type === 'date'">
             <el-form-item label="显示格式">
-              <el-select v-model="draft.dateFormat" filterable allow-create default-first-option>
+              <el-select v-model="draft.dateFormat">
                 <el-option v-for="f in DATE_FORMATS" :key="f" :label="f" :value="f" />
               </el-select>
             </el-form-item>
-            <p class="bcd-note">存储恒为 YYYY-MM-DD，这里只决定单元格里怎么显示。</p>
+            <p class="bcd-note">
+              只支持三档：精确到日 / 月 / 年。存储保留该档写法（YYYY-MM-DD、YYYY-MM、YYYY），单元格按它校验。
+            </p>
           </template>
 
           <template v-else-if="draft.type === 'region'">
@@ -226,7 +248,16 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Close } from '@element-plus/icons-vue';
-import { compactRules, DEFAULT_DATE_FORMAT, type BiColLike, type ColType, type CrossKind } from '@/utils/bi-entry';
+import {
+  compactRules,
+  DATE_FORMATS,
+  DEFAULT_DATE_FORMAT,
+  MAX_OPTION_COUNT,
+  OPTION_CODE_PATTERN,
+  type BiColLike,
+  type ColType,
+  type CrossKind,
+} from '@/utils/bi-entry';
 import type { ColumnAddDraft, ColumnCaps, ColumnEditDraft, DraftState } from './types';
 
 defineOptions({ name: 'BiColumnDrawer' });
@@ -241,6 +272,11 @@ const props = defineProps<{
   caps?: ColumnCaps;
   /** 同表其它列：跨列规则的参照列候选 */
   siblings?: BiColLike[];
+  /**
+   * 编辑模式下该列已有的选项编码（与 column.options 按下标对应）。
+   * 只有 caps.optionCode 打开的引擎需要传；不传则编码列全部留空。
+   */
+  columnCodes?: string[];
   /** 新增模式下预填的物理字段名（由引擎按 col_N 递增规则给出；不传则留空，确认时由引擎生成） */
   nextField?: string;
 }>();
@@ -264,9 +300,6 @@ const TYPES: { value: ColType; label: string }[] = [
   { value: 'projectZone', label: '项目分区' },
 ];
 
-/** 日期格式预设：存储恒为 YYYY-MM-DD，这里只决定展示与编辑框呈现 */
-const DATE_FORMATS = ['YYYY-MM-DD', 'YYYY/MM/DD', 'YYYY年MM月DD日', 'MM/DD/YYYY', 'DD-MM-YYYY'];
-
 /** 跨列规则四种关系：文案对齐「日期先后 / 数值大小 / 相等 / 条件必填」四类真实需求 */
 const CROSS_KINDS: { value: CrossKind; label: string }[] = [
   { value: 'gte', label: '不早于 / 不小于（≥）' },
@@ -283,6 +316,7 @@ const draft = reactive<DraftState>({
   required: false,
   visible: true,
   options: [],
+  optionCodes: [],
   rules: {},
   cross: [],
   dateFormat: DEFAULT_DATE_FORMAT,
@@ -355,7 +389,10 @@ const fillFrom = (col: BiColLike) => {
   draft.width = col.width;
   draft.group = col.group ?? '';
   draft.dateFormat = col.dateFormat || DEFAULT_DATE_FORMAT;
+  // 选项：BiColLike 口径是名称数组；带编码的引擎在适配层把 { code, name } 拆成两个数组传进来
   draft.options = [...(col.options ?? [])];
+  draft.optionCodes = [...(props.columnCodes ?? [])];
+  while (draft.optionCodes.length < draft.options.length) draft.optionCodes.push('');
   draft.rules = { ...(col.rules ?? {}) };
   draft.cross = (col.cross ?? []).map((c) => ({ ...c }));
 };
@@ -373,6 +410,7 @@ const resetForAdd = () => {
   draft.group = '';
   draft.dateFormat = DEFAULT_DATE_FORMAT;
   draft.options = [];
+  draft.optionCodes = [];
   draft.rules = {};
   draft.cross = [];
 };
@@ -433,9 +471,19 @@ const integerRule = computed<boolean>({
 });
 
 // ===================== 列表增删 =====================
-const addOption = () => draft.options.push('');
+const addOption = () => {
+  if (draft.options.length >= MAX_OPTION_COUNT) {
+    ElMessage.warning(`下拉选项最多 ${MAX_OPTION_COUNT} 条`);
+    return;
+  }
+  draft.options.push('');
+  draft.optionCodes.push('');
+};
 
-const removeOption = (i: number) => draft.options.splice(i, 1);
+const removeOption = (i: number) => {
+  draft.options.splice(i, 1);
+  draft.optionCodes.splice(i, 1);
+};
 
 const addCross = () => draft.cross.push({ kind: 'gte', other: '', msg: '' });
 
@@ -475,12 +523,47 @@ const confirm = () => {
     ElMessage.warning('请输入列名');
     return;
   }
-  // 只有普通下拉落 options（项目 / 项目分区由弹框选树，不配选项）
-  const options = optionTypeOf(draft.type)
-    ? draft.options.map((o) => o.trim()).filter(Boolean)
-    : undefined;
+  /*
+   * 选项：名称与编码按下标配对后一次性收口。
+   *   - 名称空、且编码也空的整行视为「没填」直接丢弃（用户点了添加却没写）；
+   *   - 余下按顺序落 options / optionCodes，两个数组下标严格对应，避免过滤造成的错位。
+   */
+  const optionRows = optionTypeOf(draft.type)
+    ? draft.options
+      .map((name, i) => ({ name: name.trim(), code: (draft.optionCodes[i] ?? '').trim() }))
+      .filter((r) => r.name || r.code)
+    : [];
+  const options = optionRows.length ? optionRows.map((r) => r.name) : undefined;
+  const optionCodes = caps.value.optionCode && optionRows.length ? optionRows.map((r) => r.code) : undefined;
   if (draft.type === 'select' && !options?.length) {
     ElMessage.warning('下拉列至少填一个选项');
+    return;
+  }
+  // 选项约束与 Univer 录入台同一口径：最多 50 条、名称非空且不重复、编码格式合法且不重复
+  if (options && options.length > MAX_OPTION_COUNT) {
+    ElMessage.warning(`下拉选项不能超过 ${MAX_OPTION_COUNT} 条`);
+    return;
+  }
+  const optionError = ((): string => {
+    const seenName = new Set<string>();
+    const seenCode = new Set<string>();
+    for (let i = 0; i < optionRows.length; i += 1) {
+      const r = optionRows[i];
+      if (!r.name) return `第 ${i + 1} 个选项名称为空`;
+      if (seenName.has(r.name)) return `选项名称「${r.name}」重复`;
+      seenName.add(r.name);
+      // 未开放编码列的引擎不校验编码
+      if (caps.value.optionCode) {
+        if (!r.code) return `选项「${r.name}」缺少编码`;
+        if (!OPTION_CODE_PATTERN.test(r.code)) return `选项编码「${r.code}」不合法（字母、数字、下划线，1~20 位）`;
+        if (seenCode.has(r.code)) return `选项编码「${r.code}」重复`;
+        seenCode.add(r.code);
+      }
+    }
+    return '';
+  })();
+  if (optionError) {
+    ElMessage.warning(optionError);
     return;
   }
   const payload = {
@@ -493,6 +576,7 @@ const confirm = () => {
     group: caps.value.group ? draft.group?.trim() || undefined : undefined,
     dateFormat: draft.type === 'date' ? draft.dateFormat || DEFAULT_DATE_FORMAT : undefined,
     options,
+    optionCodes,
     rules: compactRules(draft.rules),
     cross: draft.cross.filter((c) => c.other).map((c) => ({ ...c, msg: c.msg?.trim() || undefined })),
   };

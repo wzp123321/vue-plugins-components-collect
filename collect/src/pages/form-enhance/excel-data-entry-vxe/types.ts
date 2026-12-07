@@ -61,18 +61,49 @@ export {
 };
 
 
+/** 下拉选项：名称进单元格，编码随提交带走 */
+export interface FillOption {
+  code: string;
+  name: string;
+}
+
 /**
  * 单列定义（录入台列结构的原子单元）。
  *
- * 字段全部来自 `BiColLike`（三套录入台共用的最小列结构），这里只多做一件事：
- * 把 `visible` 提为必填 —— vxe 侧列的显隐是显式状态，不给默认值。
+ * 字段全部来自 `BiColLike`（三套录入台共用的最小列结构），这里做两件事：
+ *   1. 把 `visible` 提为必填 —— vxe 侧列的显隐是显式状态，不给默认值；
+ *   2. 把 `options` 覆盖成 `FillOption[]`（`{ code, name }`）—— 与 Univer 录入台同一口径：
+ *      单元格里存**名称**（展示 / 筛选 / 粘贴都按名称），对外提交时按名称换**编码**。
+ *      `BiColLike.options` 仍是 `string[]`（vtable 仍用旧口径），故此处 Omit 后覆盖。
  *
  * ⚠️ 坑：width 只认 px（vxe 内部用 XEUtils.toInteger 解析，% 宽会被截断成整数百分比导致
  * 列宽异常）；fit prop 可能已被 vxe 废弃，不要用，列宽由 useGridColumns 按容器宽度等比换算。
  */
-export interface ColDef extends BiColLike {
+export interface ColDef extends Omit<BiColLike, 'options'> {
   visible: boolean;
+  /** 下拉选项：名称用于展示，编码用于对外提交 */
+  options?: FillOption[];
 }
+
+/** 列定义里的选项名称列表（渲染 / 筛选 / 校验都用它） */
+export const optionNames = (d: { options?: FillOption[] }): string[] => (d.options ?? []).map((o) => o.name);
+
+/** 列定义里的选项编码列表 */
+export const optionCodes = (d: { options?: FillOption[] }): string[] => (d.options ?? []).map((o) => o.code);
+
+/** 名称 → 编码（提交时用）；未命中返回 undefined */
+export const optionCodeOfName = (d: { options?: FillOption[] }, value: unknown): string | undefined =>
+  (d.options ?? []).find((o) => o.name === String(value))?.code;
+
+/** 编码 → 名称（装载数据 / 粘贴编码时用）；未命中返回 undefined */
+export const optionNameOfCode = (d: { options?: FillOption[] }, value: unknown): string | undefined =>
+  (d.options ?? []).find((o) => o.code === String(value))?.name;
+
+/** 手填名称或编码都算合法；下拉候选本身只给名称 */
+export const isOptionValue = (d: { options?: FillOption[] }, value: unknown): boolean => {
+  const text = String(value);
+  return optionNames(d).includes(text) || optionCodes(d).includes(text);
+};
 
 // 行结构：__id 是行唯一标识（vxe row-config.keyField 绑定它），__dirty 标记是否有改动。
 // ⚠️ 坑：构造/复制新行时务必剥离 __id / __dirty，否则复制出来的行会与源行主键重复、
@@ -87,6 +118,14 @@ export interface Snap {
 
 // 列类型 → 中文文案，多处下拉/标签展示复用
 export const typeLabel: Record<ColType, string> = { text: '文本', number: '数字', select: '下拉', date: '日期', region: '院区', percent: '百分比', project: '项目', projectZone: '项目分区' };
+
+/**
+ * 名称列表 → 选项（编码按 `opt_N` 自动生成）。
+ * 示例数据与「逗号分隔快速录入」都走这里：名称是要展示的，编码只是提交用的占位，
+ * 真实项目应当从接口拿 `{ code, name }`，不要在客户端猜编码。
+ */
+export const toOptions = (names: string[]): FillOption[] =>
+  names.map((name, i) => ({ code: `opt_${i + 1}`, name }));
 
 // 示例数据字典常量（useGridCore.genSampleRows 生成员工主数据用）
 export const DEPARTMENTS = ['研发', '市场', '财务', '人事', '运营'];

@@ -19,19 +19,35 @@
    utils/bi-entry.ts：这里 import 进来再用，同时原样转发给上层，
    保证三套 schema 对外暴露的类型名和语义一致，改口径只改一处。 */
 import {
+  DATE_FORMATS,
+  DATE_FORMAT_PATTERN,
+  DATE_PATTERN,
+  MAX_OPTION_COUNT,
+  MAX_TEXT_LENGTH,
+  OPTION_CODE_PATTERN,
+  MAX_DECIMAL_DIGITS,
+  MAX_INT_DIGITS,
+  cellReasonOf,
+  dateFormatOf,
+  datePatternOf,
+  isDateFormat,
+  normalizeDateByFormat,
   DEFAULT_DATE_FORMAT,
+  compactRules,
   crossError,
   emptyValueFor,
   isBlank,
-  normalizeDate,
+  normalizeNumberText,
   normalizePercentInput,
   pad2,
-  percentNumber,
+  precisionReason,
+  reOf,
   sigValueOf,
   type BiColLike,
   type ColRule,
   type ColType,
   type CrossRule,
+  type DateFormat,
 } from '@/utils/bi-entry';
 /* 院区数据被 vxe / vtable 两套录入台直接引用，按设计留在原路径不动，组件反向引用 */
 import { findRegionByName, isRegionValue } from '@/pages/data-platform/univer-entry/region-data';
@@ -46,7 +62,7 @@ import {
 import type { FillColumn, FillNumberFormat, FillOption } from '../../types';
 
 export type { ColRule, ColType, CrossRule };
-export { DEFAULT_DATE_FORMAT, crossError, emptyValueFor, isBlank, normalizePercentInput, sigValueOf };
+export { DEFAULT_DATE_FORMAT, crossError, emptyValueFor, isBlank, normalizePercentInput, sigValueOf, compactRules };
 
 /**
  * 单列定义（录入台列结构的原子单元）。
@@ -97,15 +113,26 @@ export const ENTRY_FONT_SIZE = 12.5;
 /** 表头下边框色：数据区与表头之间的一条实线分隔 */
 export const HEADER_BORDER_COLOR = '#e3e6ec';
 
-/** 日期列存储口径：一律 YYYY-MM-DD（显示与校验都以此为准） */
-export const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * 日期格式白名单 / 文本上限 / 选项约束：统一由 utils/bi-entry.ts 定义（三套录入台共用一份）。
+ * 本文件只做转发，对外暴露的名字不变；改口径请改 bi-entry，不要在这里另写一份。
+ */
+export {
+  DATE_FORMATS,
+  DATE_FORMAT_PATTERN,
+  DATE_PATTERN,
+  MAX_OPTION_COUNT,
+  MAX_TEXT_LENGTH,
+  OPTION_CODE_PATTERN,
+  dateFormatOf,
+  datePatternOf,
+  isDateFormat,
+  normalizeDateByFormat,
+  type DateFormat,
+};
 
 /** 列类型分组：「带选项」类型只有普通下拉（走单元格内下拉、按选项校验） */
 export const isOptionType = (type: ColType): boolean => type === 'select';
-
-/** 下拉选项约束：最多 50 项；编码 1~20 位字母 / 数字 / 下划线 */
-export const MAX_OPTION_COUNT = 50;
-export const OPTION_CODE_PATTERN = /^[A-Za-z0-9_]{1,20}$/;
 
 /** 下拉列表展示值（名称） */
 export const optionNames = (d: ColDef): string[] => (d.options ?? []).map((o) => o.name);
@@ -225,103 +252,22 @@ export const isRawCellData = (v: unknown): v is RawCellData =>
   !!v && typeof v === 'object' && !Array.isArray(v) && ('v' in v || 'custom' in v);
 
 /* ===================== 共用判定与转换（校验 / 粘贴 / 网格读写单点） ===================== */
-
-/** 正则缓存：逐列校验与粘贴校验共用同一份编译结果 */
-const reCache = new Map<string, RegExp | null>();
-export const reOf = (src: string): RegExp | null => {
-  if (reCache.has(src)) return reCache.get(src) ?? null;
-  let re: RegExp | null = null;
-  try {
-    re = new RegExp(src);
-  } catch {
-    re = null;
-  }
-  reCache.set(src, re);
-  return re;
-};
-
-/** 数值位宽硬限制（保存级规则）：整数 ≤10 位、小数 ≤4 位 */
-export const MAX_INT_DIGITS = 10;
-export const MAX_DECIMAL_DIGITS = 4;
-
-const stripNumberText = (raw: string): string => raw.replace(/[,\s%]/g, '').replace(/^\+/, '');
-
-/** 展开科学计数法并归一前导零，返回普通十进制文本（识别失败时原样返回） */
-export const normalizeNumberText = (raw: string): string => {
-  const s = stripNumberText(raw);
-  const matched = /^(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(s);
-  if (!matched) return raw;
-  const intPart = matched[1] || '0';
-  const fracPart = matched[2] ?? '';
-  const exp = matched[3] ? Number(matched[3]) : 0;
-  const digits = intPart + fracPart;
-  const pointAt = intPart.length + exp;
-  let int = '';
-  let frac = '';
-  if (pointAt <= 0) {
-    int = '0';
-    frac = '0'.repeat(-pointAt) + digits;
-  } else if (pointAt >= digits.length) {
-    int = digits + '0'.repeat(pointAt - digits.length);
-  } else {
-    int = digits.slice(0, pointAt);
-    frac = digits.slice(pointAt);
-  }
-  int = int.replace(/^0+/, '') || '0';
-  return frac ? `${int}.${frac}` : int;
-};
-
-/** 位宽判定：返回空串表示通过 */
-export const precisionReason = (raw: unknown): string => {
-  const text = normalizeNumberText(String(raw)).replace(/^-/, '');
-  if (!/^\d+(\.\d+)?$/.test(text)) return '';
-  const [intRaw, fracRaw = ''] = text.split('.');
-  const intLen = intRaw.replace(/^0+/, '').length;
-  const fracLen = fracRaw.replace(/0+$/, '').length;
-  if (intLen > MAX_INT_DIGITS) return `整数位最多 ${MAX_INT_DIGITS} 位`;
-  if (fracLen > MAX_DECIMAL_DIGITS) return `小数位最多 ${MAX_DECIMAL_DIGITS} 位`;
-  return '';
-};
+/*
+ * 正则缓存 / 数值位宽 / 单格裸原因全部由 utils/bi-entry.ts 实现（三套录入台共用一份），
+ * 这里只做转发与一层薄包装，保证本文件对外的 cellReason(d: ColDef, ...) 签名不变。
+ */
+export { MAX_DECIMAL_DIGITS, MAX_INT_DIGITS, normalizeNumberText, precisionReason, reOf };
 
 /**
  * 单格数值/格式校验的裸原因（不含列名）：逐列校验与粘贴校验共用。
  * strict 档才判数值位宽（保存级）；looseDate 档额外接受 2024/3/1 这类写法（粘贴宽进口径）。
+ * 实现见 bi-entry.cellReasonOf，本函数只负责把 ColDef 透传过去。
  */
 export const cellReason = (
   d: ColDef,
   value: unknown,
   options: { strict?: boolean; looseDate?: boolean } = {},
-): string => {
-  const text = String(value);
-  if (d.type === 'number') {
-    const n = Number(value);
-    if (Number.isNaN(n)) return '需为数值';
-    if (d.rules?.integer && !Number.isInteger(n)) return '需为整数';
-    if (d.rules?.min !== undefined && n < d.rules.min) return `不能小于 ${d.rules.min}`;
-    if (d.rules?.max !== undefined && n > d.rules.max) return `不能大于 ${d.rules.max}`;
-    return options.strict ? precisionReason(value) : '';
-  }
-  if (d.type === 'percent') {
-    const n = percentNumber(value);
-    if (n === null) return '需为百分比（如 12%）';
-    if (d.rules?.min !== undefined && n < d.rules.min) return `不能小于 ${d.rules.min}%`;
-    if (d.rules?.max !== undefined && n > d.rules.max) return `不能大于 ${d.rules.max}%`;
-    return options.strict ? precisionReason(value) : '';
-  }
-  if (d.type === 'date') {
-    if (DATE_PATTERN.test(text)) return '';
-    if (options.looseDate && normalizeDate(text)) return '';
-    return '格式应为 YYYY-MM-DD';
-  }
-  if (isOptionType(d.type) && d.options?.length && !isOptionValue(d, value)) return `「${text}」不在可选项中`;
-  if (d.rules?.minLen !== undefined && text.length < d.rules.minLen) return `至少 ${d.rules.minLen} 个字符`;
-  if (d.rules?.maxLen !== undefined && text.length > d.rules.maxLen) return `最多 ${d.rules.maxLen} 个字符`;
-  if (d.rules?.pattern) {
-    const re = reOf(d.rules.pattern);
-    if (re && !re.test(text)) return d.rules.patternMsg || '格式不正确';
-  }
-  return '';
-};
+): string => cellReasonOf(d, value, options);
 
 /** 项目/分区单元格写入：名称进 v（原生渲染），业务对象进 custom */
 export const pickerCellValue = (type: PickerType, v: unknown): CellWriteValue => {
@@ -390,7 +336,7 @@ export const toCellValue = (d: ColDef, v: unknown): CellWriteValue => {
      * 传 ICellData 则原样入库（covertCellValue 里 `isICellData(value) return value`），
      * 单元格保持文本、没有日期格式，敲什么就显示什么，格式错能被校验抓住。
      */
-    return { v: normalizeDate(String(v)) ?? String(v), t: 4, s: { n: { pattern: '@' } } };
+    return { v: normalizeDateByFormat(String(v), d) ?? String(v), t: 4, s: { n: { pattern: '@' } } };
   }
   if (d.type === 'percent') {
     /*
@@ -461,16 +407,16 @@ export const fromCellValue = (d: ColDef, v: unknown, display?: string): unknown 
      */
     const shown = (display ?? '').trim();
     if (shown) {
-      if (DATE_PATTERN.test(shown)) return shown;
-      // 输入 2024/3/1、2024年3月1日 这类写法时，Univer 的显示值就是原文本，这里归一成标准格式
-      return normalizeDate(shown) ?? shown;
+      if (datePatternOf(d).test(shown)) return shown;
+      // 输入 2024/3/1、2024年3月1日 这类写法时，Univer 的显示值就是原文本，这里按列档位归一
+      return normalizeDateByFormat(shown, d) ?? shown;
     }
     // 没有显示值（导入 / 批量写入等不经画布的调用方）：沿用旧的宽松口径
     const s = String(raw).trim();
-    if (DATE_PATTERN.test(s)) return s;
+    if (datePatternOf(d).test(s)) return s;
     const n = Number(s);
     if (Number.isFinite(n) && n > 0 && n < 2958466) return dateSerialToYmd(n);
-    return normalizeDate(s) ?? s;
+    return normalizeDateByFormat(s, d) ?? s;
   }
   return isBlank(raw) ? '' : String(raw);
 };

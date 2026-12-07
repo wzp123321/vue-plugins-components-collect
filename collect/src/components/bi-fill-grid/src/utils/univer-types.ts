@@ -147,6 +147,25 @@ export interface UWorkbook {
   getActiveSheet(): USheet;
   onSelectionChange(cb: (ranges: UIRange[]) => void): unknown;
   onCommandExecuted(cb: () => void): unknown;
+  /** 当前是否处于单元格编辑态（宿主保存前用它判断要不要先结束编辑） */
+  isCellEditing?: () => boolean;
+  /** 结束单元格编辑并提交；参数 true 表示同步提交当前输入 */
+  endEditingAsync?: (sync?: boolean) => Promise<boolean>;
+  /** 关闭选区渲染（查看态去掉蓝框与行列头高亮） */
+  disableSelection?: () => void;
+}
+
+/** 单元格编辑拦截器（SheetInterceptorService.writeCellInterceptor 的最小可用子集） */
+export interface UCellInterceptor {
+  intercept: (
+    name: unknown,
+    interceptor: { priority?: number; handler: (cell: unknown) => unknown },
+  ) => (() => void) | undefined;
+}
+
+/** SheetInterceptorService 的最小可用子集 */
+export interface USheetInterceptorService {
+  writeCellInterceptor?: UCellInterceptor;
 }
 
 /** Facade API 入口（FUniver 的最小可用子集） */

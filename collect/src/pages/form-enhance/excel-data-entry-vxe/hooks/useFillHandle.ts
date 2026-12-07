@@ -72,6 +72,8 @@ export const useFillHandle = (
   tableRef: Ref<any>,
   sel: CellSelection,
   gridBox: Ref<HTMLElement | undefined>,
+  /** 是否允许录入：只读 / 设计态不显示手柄（没有可填充的目标） */
+  canEdit: () => boolean = () => true,
 ) => {
   // ===================== 手柄定位 =====================
   // 锚点格 = 矩形选区的右下角（末行 × 末列），与 Excel 一致——早期锚在 focus 端，
@@ -95,6 +97,10 @@ export const useFillHandle = (
     fillHandle.show = false;
   };
   const refreshFillHandle = () => {
+    if (!canEdit()) {
+      fillHandle.show = false;
+      return;
+    }
     const ac = fillAnchor();
     if (!ac?.row || !ac?.field) {
       fillHandle.show = false;
