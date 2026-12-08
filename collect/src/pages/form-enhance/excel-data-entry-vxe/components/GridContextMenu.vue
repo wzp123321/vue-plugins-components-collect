@@ -4,9 +4,9 @@
 // 口径与 Univer 录入台一致：按**落点位置** × **形态**给不同的项，不做"一锅端"。
 //   单元格 / 行头（填报态）：复制 / 剪切 / 粘贴 · 清空内容 · 在上方插入 N 行 / 在下方插入 N 行 / 删除选中 N 行
 //   单元格 / 行头（设计态）：仅行操作（单元格不可录入，没有剪贴板语义）
-//   表头（结构可编）        ：在左侧插入列 / 在右侧插入列 / 删除选中列
-//   表头（填报态）          ：整处不弹（由协调层拦掉，不在这里判断）
-//   查看态                 ：整处不弹
+//   表头（可录入时）        ：复制 / 剪切 / 粘贴（作用同当前选区——Univer 表头菜单的剪贴板语义）
+//   表头（结构可编时）      ：在左侧插入列 / 在右侧插入列 / 删除选中列
+//   查看态                 ：整处不弹（由协调层拦掉）
 // 只有「点表头」才打开列设置抽屉；右键一律不弹抽屉（右键插列直接落一列默认文本列）。
 //
 // 协作：props.mouse(GridMouse) → menu(显隐/落点/行数) / menuAct(动作派发)
@@ -25,12 +25,12 @@ const { menu, menuAct } = props.mouse;
 
 /** 当前落点是否为"行语义"（单元格与行头共用一套） */
 const isRowZone = computed(() => menu.zone === 'cell' || menu.zone === 'rowhead');
-/** 单元格区是否有剪贴板入口：只在可录入时给 */
-const showClipboard = computed(() => isRowZone.value && props.canEditCell);
+/** 剪贴板入口：可录入时，单元格 / 行头 / 表头都给（表头的剪贴板作用于当前选区，与 Univer 一致） */
+const showClipboard = computed(() => props.canEditCell);
 /** 行操作是否可用：增删行属**结构**操作（设计 / 编辑 / 填报态都能用），只有查看态不给 ——
  *  若跟着 canEditCell 走，设计态/编辑态会弹出一个"只有边框、没有项"的空菜单。 */
 const showRowOps = computed(() => isRowZone.value && (props.canEditCell || props.canEditStructure));
-/** 表头只在结构可编时出现（不可编的路径已被协调层拦掉，这里兜底） */
+/** 表头列结构操作：只在结构可编时给（填报态结构已发布，插列/删列点了也会被守卫吞掉） */
 const showColOps = computed(() => menu.zone === 'header' && props.canEditStructure);
 </script>
 
@@ -43,12 +43,20 @@ const showColOps = computed(() => menu.zone === 'header' && props.canEditStructu
        （bi-entry.less 里 .dt-dlg 与 .dt-page 映射同一套 --bi-*）。 -->
   <Teleport to="body">
     <div v-if="menu.show" class="dt-menu dt-dlg" :style="menu.style" @contextmenu.prevent>
-      <!-- 表头：列结构操作 -->
-      <template v-if="showColOps">
-        <div class="dt-menu-item" @click="menuAct('insert-col-left')">在左侧插入列</div>
-        <div class="dt-menu-item" @click="menuAct('insert-col-right')">在右侧插入列</div>
-        <div class="dt-menu-sep" />
-        <div class="dt-menu-item danger" @click="menuAct('delete-col')">删除选中列</div>
+      <!-- 表头：剪贴板（可录入时）+ 列结构操作（结构可编时） -->
+      <template v-if="menu.zone === 'header'">
+        <template v-if="showClipboard">
+          <div class="dt-menu-item" @click="menuAct('copy')">📋 复制</div>
+          <div class="dt-menu-item" @click="menuAct('cut')">✂️ 剪切</div>
+          <div class="dt-menu-item" @click="menuAct('paste')">📥 粘贴</div>
+        </template>
+        <template v-if="showColOps">
+          <div v-if="showClipboard" class="dt-menu-sep" />
+          <div class="dt-menu-item" @click="menuAct('insert-col-left')">在左侧插入列</div>
+          <div class="dt-menu-item" @click="menuAct('insert-col-right')">在右侧插入列</div>
+          <div class="dt-menu-sep" />
+          <div class="dt-menu-item danger" @click="menuAct('delete-col')">删除选中列</div>
+        </template>
       </template>
 
       <!-- 单元格 / 行头：剪贴板 + 行操作 -->

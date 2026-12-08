@@ -202,6 +202,7 @@ import { useGridScroll } from './hooks/useGridScroll';
 import { useGridOps } from './hooks/useGridOps';
 import { useGridIO } from './hooks/useGridIO';
 import { useGridFindReplace } from './hooks/useGridFindReplace';
+import { RT } from './components/cells/runtime';
 import { useGridMouse } from './hooks/useGridMouse';
 import { useCellSelection } from './hooks/useCellSelection';
 import type { Row } from './types';
@@ -238,7 +239,7 @@ const modeHint = computed(() => {
     case 'edit':
       return '编辑已发布表单：可增删列；列类型与物理字段由锁定开关控制；单元格不可录入。';
     case 'fill':
-      return '填报：单元格可录入、可增删行；列结构不可改（表头只选中，不弹配置）。';
+      return '填报：单元格可录入、可增删行；表头右键可复制 / 剪切 / 粘贴；列结构不可改（插列 / 删列仅设计 / 编辑态）。';
     default:
       return '预览 / 详情：全只读。不弹右键菜单、不显示选区与填充手柄、不接管剪贴板。';
   }
@@ -256,6 +257,19 @@ const onLockChange = (v: string | number | boolean | undefined) => {
 // 核心（数据/校验/历史/查询/统计）→ 滚动定位 → 列定义 → 单元格框选 → 数据操作 → 剪贴板 → 查找替换 → 鼠标键盘交互
 // 末级的 useGridMouse 为协调层，内部再装配三个子状态机：useFillHandle（填充手柄）/ useCopyMarquee（复制蚂蚁线）/ useGridKeys（键盘导航）
 const core = useGridCore();
+
+// 筛选面板排序按钮的 runtime 桥。
+// ⚠️ 不能直调 t.sort()：它只改 vxe 内部状态、不 emit sort-change，core.sortList 不会同步（按钮 active 失灵）。
+// 走 triggerSortEvent（表头点击的同一入口）：sort + dispatch sort-change → core.onSortChange 全链路同步；
+// order 传空时 triggerSortEvent 内部先 clearSort 再 emit（order=null），正好复用 onSortChange 的单字段清除分支。
+RT.applySort = (field, order) => {
+  const t = tableRef.value;
+  if (!t) return;
+  const col = t.getColumnByField?.(field);
+  if (!col?.sortable) return;
+  t.triggerSortEvent?.(null, col, order || '');
+};
+RT.getSort = () => core.sortList.value;
 const scroll = useGridScroll(core, tableRef);
 const gridColumns = useGridColumns(core, tableRef, () => canEditCell.value);
 const sel = useCellSelection(core, tableRef, gridWrapper);
@@ -274,7 +288,6 @@ const mouse = useGridMouse(core, tableRef, {
   ops,
   sel,
   canEditCell: () => canEditCell.value,
-  canEditStructure: () => canEditStructure.value,
   isViewMode: () => isViewMode.value,
 });
 
@@ -700,4 +713,28 @@ html.dark .dt-page :deep(.vxe-table .vxe-table--border-line) { border-color: var
 html.dark .dt-page :deep(.vxe-table .vxe-body--row.row--stripe > .vxe-body--column) { background-color: var(--bi-stripe); }
 /* 暗色下必填列数据区淡蓝底（primary-soft 暗色档），与亮色同口径 */
 html.dark .dt-page :deep(.vxe-table .vxe-body--column.dt-col-req) { background-color: var(--dt-primary-soft); }
+</style>
+
+<style lang="less">
+/* ===== 列标两行表头（A/B/C + 列名，对齐 Univer 列头）=====
+   用 CSS counter 注入字母标（upper-alpha：A..Z、AA..自动进位），而不是 slots.header——
+   后者会让 vxe 完全接管表头单元格，排序 / 筛选图标全部消失（实测图标数归零）。
+   计数器只在 dt-has-letter 列上递增：seq 列 / 分组父表头不参与，字母从第一个业务列起算。 */
+.vxe-header--row {
+  counter-reset: dt-col;
+}
+.vxe-header--column.dt-has-letter {
+  counter-increment: dt-col;
+}
+.dt-page .vxe-header--column.dt-has-letter .vxe-cell--title::before {
+  content: counter(dt-col, upper-alpha);
+  display: block;
+  padding-bottom: 3px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--bi-border);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--bi-sub);
+}
 </style>

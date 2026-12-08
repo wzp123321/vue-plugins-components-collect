@@ -231,6 +231,13 @@ export const useGridKeys = (
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     const shift = e.shiftKey;
+    // Ctrl+F / Ctrl+H：查找替换条 —— 页面级快捷键（对齐 Univer：网格未激活、焦点在输入框里也能唤起）
+    if (mod && (key === 'f' || key === 'h')) {
+      e.preventDefault();
+      find.findVisible.value = true;
+      if (key === 'h') find.focusReplace?.();
+      return;
+    }
     // ⚠️ 坑：vxe 的 focus() 只置内部 isActivated、不做 DOM 聚焦——点击单元格后 document.activeElement 仍是 body，
     // 故"是否处于网格内"不能靠 contains(activeElement) 判定，只能自维护 gridActive 标志（见 onWinMouseDown）。
     // 输入框内：编辑态接管 Enter/Tab（提交并移动）；其余放行原生（含 Ctrl+Z 文本撤销 / Esc 取消编辑）
@@ -295,14 +302,6 @@ export const useGridKeys = (
     } else if (mod && key === 'y') {
       e.preventDefault();
       core.redo();
-    } else if (mod && key === 'f') {
-      e.preventDefault();
-      find.findVisible.value = true;
-    } else if (mod && key === 'h') {
-      // Ctrl+H：打开查找替换条并聚焦"替换为"输入框
-      e.preventDefault();
-      find.findVisible.value = true;
-      find.focusReplace?.();
     } else if (mod && key === 'd') {
       // Ctrl+D：向下填充——选区首行逐列复制到选区其余行（Excel 语义）。
       e.preventDefault();

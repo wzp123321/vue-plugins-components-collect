@@ -102,13 +102,15 @@ export const useGridColumns = (
         // （见 vxe-pc-ui/types/components/column.d.ts: className=给单元格、headerClassName=给表头）
         // 同名字段同时挂到 body 单元格，供数据区必填底色（见 excel-data-entry-vxe.vue 的
         // .vxe-body--column.dt-col-req）；星号的 ::after 规则已限定在 .vxe-header--column 内，不会外溢到 body。
-        headerClassName: d.required ? 'dt-col-req' : '',
+        // dt-has-letter：字母列标（A/B/C…，对齐 Univer）——不用 slots.header（那会让 vxe 完全接管表头，
+        // 排序 / 筛选图标全部消失，实测 sort/filter 图标数归零），改用 CSS counter 注入（见页面非 scoped 块）。
+        headerClassName: d.required ? 'dt-col-req dt-has-letter' : 'dt-has-letter',
         className: d.required ? 'dt-col-req' : '',
-        cellRender: { name: 'dt-cell-display', ctype: d.type, options: d.options ?? [], field: d.field, dateFormat: d.dateFormat },
-        // 自定义筛选面板：vxe 默认只支持"候选值复选"，文本/数字/日期列没有筛选入口。
-        // 统一挂 dt-filter 渲染器（见 components/cells/FilterPanel.vue），普通列给空 filters 让表头出现筛选按钮
-        filterRender: { name: 'dt-filter' },
-      };
+      cellRender: { name: 'dt-cell-display', ctype: d.type, options: d.options ?? [], field: d.field, dateFormat: d.dateFormat },
+      // 自定义筛选面板：vxe 默认只支持"候选值复选"，文本/数字/日期列没有筛选入口。
+      // 统一挂 dt-filter 渲染器（见 components/cells/FilterPanel.vue），普通列给空 filters 让表头出现筛选按钮
+      filterRender: { name: 'dt-filter' },
+    };
       if (d.type === 'select' && d.options?.length) {
         col.filters = d.options.map((o) => ({ label: o.name, value: o.name, checked: false }));
       } else {

@@ -18,6 +18,17 @@ import {
   CITIES,
 } from '../types';
 import { cloneRows, emptyValueFor } from '@/utils/bi-entry';
+import { pickerNameOf, type PickerType } from '@/components/bi-fill-grid/src/utils/project-data';
+
+/** 项目类列（单元格存结构化对象）：筛选 / 搜索都按显示名比较 */
+const PICKER_TYPES = ['region', 'project', 'projectZone'];
+/** 单元格原始值 → 参与字符串比较的显示值（picker 列取显示名，其余原样） */
+const displayOf = (def: ColDef | undefined, raw: any): unknown => {
+  if (def && raw && typeof raw === 'object' && PICKER_TYPES.includes(def.type)) {
+    return pickerNameOf(def.type as PickerType, raw);
+  }
+  return raw;
+};
 
 /**
  * 行主键 / 脏标记 / 惰性求值触碰助手。
@@ -50,7 +61,7 @@ const SEARCH_DEBOUNCE_MS = 200;
 const matchFilter = (def: ColDef | undefined, raw: any, expr: string): boolean => {
   const e = String(expr ?? '').trim();
   if (!e) return true;
-  const s = String(raw ?? '');
+  const s = String(displayOf(def, raw) ?? '');
   const cmp = (x: string, y: string) => {
     const nx = Number(x);
     const ny = Number(y);
@@ -167,8 +178,19 @@ export const useGridCore = () => {
     return arr;
   };
 
-  // 预制示例数据（页面打开即载入）
-  const allRows = ref<Row[]>(genSampleRows(200));
+  /**
+   * 生成 n 行全空行：按当前列结构造行，所有字段经 makeRow → emptyValueFor 留空
+   * （下拉不预选首项）。页面打开即预制的就是它——用户直接从第一行开始填报。
+   * @param n 目标行数
+   */
+  const genBlankRows = (n: number): Row[] =>
+    Array.from({ length: n }, () => makeRow());
+
+  /** 页面打开时预制的空白行数 */
+  const BLANK_ROW_COUNT = 100;
+
+  // 预制 100 行空白行：列结构已定、值全空，直接填报即可（示例数据走 genSampleRows，供演示按钮复用）
+  const allRows = ref<Row[]>(genBlankRows(BLANK_ROW_COUNT));
 
   // ===================== 校验（子 hook） =====================
   const validation = useCellValidation({
@@ -260,6 +282,9 @@ export const useGridCore = () => {
   const columnFilters = reactive<Record<string, string[]>>({});
   // 筛选面板（vxe 弹层里）拿不到 core，经 runtime 桥读取当前筛选值做回显
   RT.filters = columnFilters;
+  // runtime 桥再挂一个候选值数据源：全量行（面板取该列唯一值用）；
+  // 排序读写不挂这里 —— 要走 tableRef.sort() 才能让 vxe 表头排序箭头同步，挂页面装配处
+  RT.rows = () => allRows.value;
   const sortList = ref<{ field: string; order: 'asc' | 'desc' }[]>([]);
 
   const searchFiltered = computed<Row[]>(() => {

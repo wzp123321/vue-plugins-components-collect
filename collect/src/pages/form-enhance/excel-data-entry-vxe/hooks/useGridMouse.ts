@@ -57,13 +57,11 @@ export const useGridMouse = (
     sel: CellSelection;
     /** 单元格可录入（由形态派生） */
     canEditCell: () => boolean;
-    /** 结构可编辑（由形态派生）：表头右键才有列操作 */
-    canEditStructure: () => boolean;
     /** 查看态：不弹菜单、不接管剪贴板、不显示填充手柄 */
     isViewMode: () => boolean;
   },
 ) => {
-  const { gridBox, gridWrapper, io, find, ops, sel, canEditCell, canEditStructure, isViewMode } = deps;
+  const { gridBox, gridWrapper, io, find, ops, sel, canEditCell, isViewMode } = deps;
 
   // ===================== 子状态机装配 =====================
   const fill = useFillHandle(core, tableRef, sel, gridBox, canEditCell);
@@ -152,12 +150,8 @@ export const useGridMouse = (
       menu.show = false;
       return;
     }
-    // 表头：结构不可编（填报态）时不给列操作入口 —— 与 Univer 的"表头只有列操作"口径一致
-    if (hit.zone === 'header' && !canEditStructure()) {
-      e.preventDefault();
-      menu.show = false;
-      return;
-    }
+    // 表头：填报态也有菜单（复制 / 剪切 / 粘贴，作用同当前选区——与 Univer 口径一致）；
+    // 结构项（插列 / 删列）由菜单组件按 canEditStructure 决定是否渲染，这里不再整体拦截
     e.preventDefault();
     menu.zone = hit.zone;
     menu.field = hit.field;
@@ -199,7 +193,12 @@ export const useGridMouse = (
     menu.show = false;
     const row = rowId ? core.allRows.value.find((r) => rowIdOf(r) === rowId) : null;
     const cellActs = ['copy', 'cut', 'paste', 'clear'];
-    if (cellActs.includes(act) && (!canEditCell() || !row || !field)) return;
+    if (cellActs.includes(act)) {
+      if (!canEditCell()) return;
+      // 表头右键的剪贴板作用于当前选区 / 当前格（与 Univer 一致），不要求 row / field；
+      // 数据区右键仍必须落在已有行与列上，否则没有粘贴目标
+      if (menu.zone !== 'header' && (!row || !field)) return;
+    }
     const resultOf = (res: { ok: boolean; message?: string }) => {
       if (res.ok) ElMessage.success(res.message ?? '已完成');
       else ElMessage.warning(res.message ?? '操作失败');
