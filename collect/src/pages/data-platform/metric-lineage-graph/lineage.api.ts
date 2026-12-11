@@ -16,9 +16,12 @@ import {
 } from '../metric-catalog/metric.api';
 import type { LineageEdge, LineageGraph, LineageNode, TraceItem } from './lineage.types';
 
-/** 布局统一节点尺寸，视图层换算左上角时需用同一组常量 */
+/** 基准节点尺寸；实际尺寸按关联度在此基础上放大，视图层按 node.width / node.height 渲染 */
 const NODE_WIDTH = 176;
 const NODE_HEIGHT = 62;
+/** 关联度缩放的上下界：最小节点为基准的 0.8 倍，最大 1.5 倍（面积差约 3.5 倍） */
+const MIN_NODE_SCALE = 0.8;
+const MAX_NODE_SCALE = 1.5;
 
 /**
  * dagre 的类型声明会被 @antv/layout 传递引入的 dagre-compound 环境声明覆盖，
@@ -242,16 +245,44 @@ export const traceDownstream = (graph: LineageGraph, nodeId: string): TraceItem[
 };
 
 /**
- * dagre 层级布局：把中心点坐标写回 node.x / node.y。
- * 返回全新对象，不修改入参；节点尺寸与 NODE_WIDTH / NODE_HEIGHT 保持一致。
+ * 关联度 → 节点缩放系数：以本图最大度数为基准线性归一化，保证无论规模大小都有完整对比区间，
+ * 且相邻度数之间能拉开可见的尺寸步进。
+ */
+const resolveDegreeScale = (degree: number, maxDegree: number): number => {
+  if (maxDegree <= 0) return MIN_NODE_SCALE;
+  const ratio = degree / maxDegree;
+  return Number((MIN_NODE_SCALE + (MAX_NODE_SCALE - MIN_NODE_SCALE) * ratio).toFixed(3));
+};
+
+/**
+ * dagre 层级布局：把中心点坐标写回 node.x / node.y，并按关联度写入 node.width / node.height。
+ * 节点尺寸同时喂给 dagre，保证放大后的节点不会被排到重叠位置。
+ * 返回全新对象，不修改入参。
  */
 export const layoutGraph = (graph: LineageGraph, rankdir: 'LR' | 'TB' = 'LR'): LineageGraph => {
   const rawDagreGraph = new dagre.graphlib.Graph();
   const dagreGraph = rawDagreGraph as unknown as DagreGraphLike;
   dagreGraph.setGraph({ rankdir, nodesep: 48, ranksep: 96 });
 
+  /** 度数统计：所有边都计入，因为它决定图上这个节点向外伸出多少条线 */
+  const degreeMap = new Map<string, number>();
+  graph.edges.forEach((edge) => {
+    degreeMap.set(edge.source, (degreeMap.get(edge.source) ?? 0) + 1);
+    degreeMap.set(edge.target, (degreeMap.get(edge.target) ?? 0) + 1);
+  });
+
+  const sizeMap = new Map<string, { width: number; height: number; degree: number }>();
+  const maxDegree = Math.max(0, ...degreeMap.values());
   graph.nodes.forEach((node) => {
-    dagreGraph.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+    const degree = degreeMap.get(node.id) ?? 0;
+    const scale = resolveDegreeScale(degree, maxDegree);
+    const size = {
+      width: Math.round(NODE_WIDTH * scale),
+      height: Math.round(NODE_HEIGHT * scale),
+      degree,
+    };
+    sizeMap.set(node.id, size);
+    dagreGraph.setNode(node.id, { width: size.width, height: size.height });
   });
   graph.edges.forEach((edge) => {
     if (dagreGraph.hasNode(edge.source) && dagreGraph.hasNode(edge.target)) {
@@ -264,7 +295,9 @@ export const layoutGraph = (graph: LineageGraph, rankdir: 'LR' | 'TB' = 'LR'): L
   return {
     nodes: graph.nodes.map((node) => {
       const layoutNode = dagreGraph.node(node.id);
-      return layoutNode ? { ...node, x: layoutNode.x, y: layoutNode.y } : { ...node };
+      const size = sizeMap.get(node.id);
+      const sized = size ? { ...node, width: size.width, height: size.height, degree: size.degree } : { ...node };
+      return layoutNode ? { ...sized, x: layoutNode.x, y: layoutNode.y } : sized;
     }),
     edges: graph.edges.map((edge) => ({ ...edge })),
   };

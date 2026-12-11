@@ -35,6 +35,11 @@ export interface LineageNode {
   /** dagre 布局中心点坐标 */
   x?: number;
   y?: number;
+  /** 节点宽高：由 layoutGraph 按关联度算出，同时喂给 dagre 参与布局，避免放大后重叠 */
+  width?: number;
+  height?: number;
+  /** 关联边数（depends / fact-metric / metric-dimension / domain-metric 入边 + 出边之和） */
+  degree?: number;
 }
 
 export interface LineageEdge {
