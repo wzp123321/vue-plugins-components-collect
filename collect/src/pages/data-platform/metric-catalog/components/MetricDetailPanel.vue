@@ -31,6 +31,11 @@
         <el-descriptions-item label="业务定义" :span="3">{{ detail.definition }}</el-descriptions-item>
       </el-descriptions>
 
+      <div class="block-label">同义词</div>
+      <div class="dimension-tags">
+        <el-tag v-for="s in detail.synonyms ?? []" :key="s" size="small" effect="plain" type="info">{{ s }}</el-tag>
+      </div>
+
       <div class="block-label">计算口径表达式</div>
       <pre class="expr-block">{{ detail.expr }}</pre>
 
@@ -39,9 +44,18 @@
 
       <div class="block-label">可用维度</div>
       <div class="dimension-tags">
-        <el-tag v-for="d in detail.dimensions" :key="d.key" size="small" effect="plain" type="success">
-          {{ d.label }}
-        </el-tag>
+        <el-tooltip
+          v-for="d in detail.dimensions"
+          :key="d.key"
+          :content="d.hierarchy?.join(' / ') ?? ''"
+          :disabled="!d.hierarchy"
+          placement="top"
+        >
+          <div class="dimension-item">
+            <el-tag size="small" effect="plain" type="success">{{ d.label }}</el-tag>
+            <span v-if="d.hierarchy" class="dimension-hierarchy">{{ d.hierarchy.join(' / ') }}</span>
+          </div>
+        </el-tooltip>
       </div>
 
       <div class="block-label">标签</div>
@@ -128,5 +142,19 @@ defineProps<{
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.dimension-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.dimension-hierarchy {
+  padding-left: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--el-text-color-secondary);
 }
 </style>
