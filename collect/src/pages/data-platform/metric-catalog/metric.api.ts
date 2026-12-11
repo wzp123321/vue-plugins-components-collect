@@ -54,6 +54,8 @@ export interface MetricDetail extends MetricItem {
   definition: string;
   /** 计算口径表达式 */
   expr: string;
+  /** 引用的指标 code 列表（显式血缘，避免从 expr 文本解析）；可选以兼容存量调用方 */
+  refMetrics?: string[];
   /** 来源物理表 */
   sourceTable: string;
   /** 来源字段 */
@@ -173,6 +175,7 @@ const mockMetricDetails: MetricDetail[] = [
     updateTime: '2026-10-10 15:40',
     definition: '统计区间内日售电量按维度累计求和。',
     expr: 'SUM([MTR_ENERGY_DAILY]) OVER(统计区间)',
+    refMetrics: ['MTR_ENERGY_DAILY'],
     sourceTable: 'dws_meter_read_m',
     sourceField: 'sold_kwh',
     dimensions: [
@@ -283,6 +286,57 @@ const mockMetricDetails: MetricDetail[] = [
     tags: ['电费', '复合'],
     description: '因结算规则调整已下线，新口径见 v2 版本；此处保留用于历史数据回溯。',
     sampleValue: 97.5,
+  },
+  {
+    id: 'm-7',
+    code: 'MTR_SALES_YOY',
+    name: '售电量同比增量',
+    domain: '电量电费',
+    kind: 'derived',
+    status: 'online',
+    unit: 'kWh',
+    precision: 2,
+    owner: '张伟',
+    version: 'v1.0.0',
+    updateTime: '2026-10-18 14:20',
+    definition: '本期累计售电量与上年同期累计售电量之差，衡量售电规模同比增长的绝对量。',
+    expr: '[MTR_ENERGY_TOTAL] - [MTR_ENERGY_TOTAL]@同期',
+    refMetrics: ['MTR_ENERGY_TOTAL'],
+    sourceTable: 'dws_meter_read_m',
+    sourceField: 'sold_kwh',
+    dimensions: [
+      { key: 'date', label: '统计月份' },
+      { key: 'region', label: '园区' },
+    ],
+    tags: ['电量', '同比', '派生'],
+    description: '同期口径由上期映射规则自动对齐；上年同期数据缺失时结果置空，不按 0 处理。',
+    sampleValue: 420000,
+  },
+  {
+    id: 'm-8',
+    code: 'MTR_LOSS_HEALTH',
+    name: '台区线损率健康度',
+    domain: '线损分析',
+    kind: 'compound',
+    status: 'draft',
+    unit: '%',
+    precision: 2,
+    owner: '李娜',
+    version: 'v0.8.0',
+    updateTime: '2026-10-19 09:30',
+    definition: '综合台区线损率水平与售电量同比增量，衡量台区线损治理的健康程度。',
+    expr: '100 - [MTR_LINE_LOSS_RATE] * 10 + [MTR_SALES_YOY] / 10000',
+    refMetrics: ['MTR_LINE_LOSS_RATE', 'MTR_SALES_YOY'],
+    sourceTable: 'dws_transformer_energy_m',
+    sourceField: 'supply_kwh, sold_kwh',
+    dimensions: [
+      { key: 'date', label: '统计月份' },
+      { key: 'region', label: '园区' },
+      { key: 'transformer', label: '台区' },
+    ],
+    tags: ['线损', '健康度', '复合'],
+    description: '评分权重待业务评审；当前以线损率为主、售电量增量为辅做线性合成，仅用于演示三级血缘传递。',
+    sampleValue: 82.6,
   },
 ];
 

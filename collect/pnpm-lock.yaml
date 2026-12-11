@@ -164,6 +164,9 @@ importers:
       d3:
         specifier: ^7.9.0
         version: 7.9.0
+      dagre:
+        specifier: 0.8.5
+        version: 0.8.5
       date-fns:
         specifier: ^4.1.0
         version: 4.1.0
@@ -273,6 +276,9 @@ importers:
       '@types/crypto-js':
         specifier: ^4.2.2
         version: 4.2.2
+      '@types/dagre':
+        specifier: ^0.7.54
+        version: 0.7.54
       '@types/eslint':
         specifier: ^8.56.12
         version: 8.56.12
@@ -1867,6 +1873,9 @@ packages:
 
   '@types/d3-timer@2.0.3':
     resolution: {integrity: sha512-jhAJzaanK5LqyLQ50jJNIrB8fjL9gwWZTgYjevPvkDLMU+kTAZkYsobI59nYoeSrH1PucuyJEi247Pb90t6XUg==}
+
+  '@types/dagre@0.7.54':
+    resolution: {integrity: sha512-QjcRY+adGbYvBFS7cwv5txhVIwX1XXIUswWl+kSQTbI6NjgZydrZkEKX/etzVd7i+bCsCb40Z/xlBY5eoFuvWQ==}
 
   '@types/eslint@8.56.12':
     resolution: {integrity: sha512-03ruubjWyOHlmljCVoxSuNDdmfZDzsrrz0P2LeJsOXr+ZwFQ+0yQIwNCwt/GYhV7Z31fgtXJTAEs+FYlEL851g==}
@@ -7466,6 +7475,8 @@ snapshots:
   '@types/crypto-js@4.2.2': {}
 
   '@types/d3-timer@2.0.3': {}
+
+  '@types/dagre@0.7.54': {}
 
   '@types/eslint@8.56.12':
     dependencies:
