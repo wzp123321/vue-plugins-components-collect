@@ -41,6 +41,9 @@ type EdgeModelLike = { source?: unknown; target?: unknown; lineageEdgeType?: Lin
 type LineageG6Graph = InstanceType<typeof G6.Graph>;
 
 const NODE_SIZE: [number, number] = [176, 62];
+// 选中节点后按尺寸分级：链路内放大、链路外缩小，配合描边/淡化形成强弱对比
+const ACTIVE_SCALE = 1.15;
+const INACTIVE_SCALE = 0.78;
 
 const NODE_VISUAL: Record<LineageNodeType, NodeVisual> = {
   fact: { shape: 'rect', color: '#38bdf8', fill: 'rgba(56, 189, 248, 0.16)' },
@@ -164,17 +167,33 @@ const applyHighlightStyles = (): void => {
     const visual = NODE_VISUAL[model.lineageType ?? 'atomic'] ?? NODE_VISUAL.atomic;
     const isActive = !hasHighlight || activeIds.has(id);
     const isEmphasized = hasHighlight && activeIds.has(id);
+
+    let scale = 1;
+    if (hasHighlight) scale = isEmphasized ? ACTIVE_SCALE : INACTIVE_SCALE;
+    const nodeSize: [number, number] = [
+      Math.round(NODE_SIZE[0] * scale),
+      Math.round(NODE_SIZE[1] * scale),
+    ];
+
     let lineWidth = 0.8;
     if (isActive) lineWidth = 1.2;
     if (isEmphasized) lineWidth = 2.8;
 
+    let fontSize = 12;
+    if (isEmphasized) fontSize = 13;
+    else if (!isActive) fontSize = 10;
+
+    let fontWeight = 500;
+    if (isEmphasized) fontWeight = 700;
+
     instance.updateItem(nodeItem, {
+      size: nodeSize,
       style: {
         fill: visual.fill,
         stroke: isEmphasized ? theme.accent : visual.color,
         lineWidth,
-        opacity: isActive ? 1 : 0.2,
-        fillOpacity: isActive ? 1 : 0.12,
+        opacity: isActive ? 1 : 0.18,
+        fillOpacity: isActive ? 1 : 0.08,
         lineDash: visual.lineDash ?? [],
         shadowColor: visual.color,
         shadowBlur: isEmphasized ? 14 : 0,
@@ -182,8 +201,9 @@ const applyHighlightStyles = (): void => {
       labelCfg: {
         style: {
           fill: theme.text,
-          opacity: isActive ? 1 : 0.25,
-          fontWeight: isEmphasized ? 700 : 500,
+          opacity: isActive ? 1 : 0.22,
+          fontSize,
+          fontWeight,
         },
       },
     });
@@ -208,6 +228,9 @@ const applyHighlightStyles = (): void => {
       },
     });
   });
+
+  // 节点尺寸变更后需整体重绘一次，让边端点按新的节点包围盒重新锚定
+  instance.paint();
 };
 
 const fitView = (): void => {
