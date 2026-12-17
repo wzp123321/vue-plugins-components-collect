@@ -8,6 +8,7 @@
 |---|---|
 | [`multi-agent-dev-workflow/`](./multi-agent-dev-workflow/) | 多智能体协同开发完整流程 skill（需求 → 契约 → 设计 → 评审 → 开发 → 验收） |
 | [`semantic-layer/`](./semantic-layer/) | 语义中台、数据血缘与 Apache Ossie 规范的通识说明（概念、九域能力、字段映射、踩坑） |
+| [`semantic-layer/data-platform-mapping.md`](./semantic-layer/data-platform-mapping.md) | 指标/事实/维度/语义/血缘五个概念与本仓库代码的落点对照、现状边界与补齐优先级 |
 
 ## 设计原则
 
