@@ -754,6 +754,16 @@ const onResize = useDebounceFn(() => console.log('resized'), 200);`,
     ],
     alternatives: ['/data-platform-metric-catalog'],
   },
+  {
+    path: '/data-platform-metric-health',
+    positioning: '指标健康看板：按新鲜度/口径完整/血缘完整/漂移评估指标健康度的质量看板',
+    needs: [
+      { text: '哪些指标数据最近异常', level: 'fits' },
+      { text: '指标多久没更新了', level: 'fits' },
+      { text: '看指标健康度和质量检查项', level: 'fits' },
+    ],
+    alternatives: ['/data-platform-metric-catalog'],
+  },
 
   /* ================= Vue 深入 ================= */
   {

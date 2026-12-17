@@ -187,6 +187,7 @@ export const navGroups: NavGroup[] = [
         items: [
           { path: '/data-platform-metric-catalog', label: '指标口径管理' },
           { path: '/data-platform-metric-lineage', label: '指标血缘图谱' },
+          { path: '/data-platform-metric-health', label: '指标健康' },
         ],
       },
       {

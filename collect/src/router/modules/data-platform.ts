@@ -16,6 +16,13 @@ const dataPlatformRoutes: RouteRecordRaw[] = [
     component: () => import('../../pages/data-platform/metric-lineage-graph/metric-lineage-graph.vue'),
   },
   {
+    path: '/data-platform-metric-health',
+    meta: {
+      name: '指标健康看板',
+    },
+    component: () => import('../../pages/data-platform/metric-health/metric-health.vue'),
+  },
+  {
     path: '/data-platform-univer-entry',
     meta: {
       name: 'Univer BI 数据录入',
