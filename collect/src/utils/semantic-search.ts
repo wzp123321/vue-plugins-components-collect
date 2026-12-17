@@ -13,6 +13,16 @@ import type { CapabilityProfile } from '@/config/capability-profiles';
  * - 纯函数：由 constant.ts 把 allNavItems 传进来，避免循环依赖。
  */
 
+/**
+ * 近似召回阈值与权重（探针标定，见 design 决策 2）：
+ * - 阈值 0.6：缺字句（如「追溯复合指标来自哪张事实表」）覆盖率约 0.92，可召回；
+ *   无关查询（「飞机引擎维修」「订单管理」）覆盖率 < 0.5，不会误召回；「渲染性能优化」边缘命中 0.6 可接受。
+ * - 权重 24：句级近似是强信号，需压过零散同义词累加（如 /drag 命中「拖拽」组可累到 20 分），
+ *   0.92 × 24 ≈ 22 → 血缘 4 + 22 = 26.2 > 20；精确 term 命中仍每条 +4，不被替换。
+ */
+const FUZZY_MIN_COVERAGE = 0.6;
+const FUZZY_WEIGHT = 24;
+
 /** 同义词分组：命中组内任意一个词，就扩展出整组，用于意图扩召回 */
 const SYNONYM_GROUPS: string[][] = [
   ['拖拽', 'drag', 'draggable', '排序', 'sort', '看板', 'kanban', '拖动'],
@@ -157,6 +167,39 @@ export interface ProfileHit {
   score: number;
 }
 
+/** 近似比对前归一化：小写 + 去掉空白与中英文标点 */
+const normalizeForBigram = (text: string): string =>
+  text.toLowerCase().replace(/[\s,，。、；;：:？?！!（）()【】[\]「」"'']/g, '');
+
+/** 取归一化文本中长度为 2 的重叠字符切片集合 */
+const toBigrams = (text: string): Set<string> => {
+  const normalized = normalizeForBigram(text);
+  const grams = new Set<string>();
+  for (let i = 0; i < normalized.length - 1; i += 1) {
+    grams.add(normalized.slice(i, i + 2));
+  }
+  return grams;
+};
+
+/**
+ * 查询侧字符二元组覆盖率 = 查询 gram 被画像全文 gram 集合覆盖的数量 ÷ 查询 gram 总数。
+ * 分母只看查询侧，避免画像全文较长时稀释信号；查询归一化后不足 2 字符时无 gram，返回 0（不触发近似召回）。
+ */
+const bigramCoverage = (query: string, textBigrams: Set<string>): number => {
+  const queryGrams = toBigrams(query);
+  if (queryGrams.size === 0) return 0;
+  let covered = 0;
+  queryGrams.forEach((gram) => {
+    if (textBigrams.has(gram)) covered += 1;
+  });
+  return covered / queryGrams.size;
+};
+
+/** path → 画像全文二元组集合，模块加载时预编译一次，避免每次按键重复切片 */
+const profileBigrams = new Map(
+  capabilityProfiles.map((profile) => [profile.path, toBigrams(profileText(profile))]),
+);
+
 /** 把查询词扩展成一组相关词（同义词 + 分词） */
 const expandTerms = (query: string): string[] => {
   const lower = query.toLowerCase();
@@ -189,6 +232,8 @@ export const searchProfiles = (keyword: string): ProfileHit[] => {
       terms.forEach((term) => {
         if (term && text.includes(term)) score += 4;
       });
+      const coverage = bigramCoverage(query, profileBigrams.get(profile.path) ?? new Set<string>());
+      if (coverage >= FUZZY_MIN_COVERAGE) score += coverage * FUZZY_WEIGHT;
       return { profile, score };
     })
     .filter((hit) => hit.score > 0);
