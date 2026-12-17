@@ -744,6 +744,16 @@ const onResize = useDebounceFn(() => console.log('resized'), 200);`,
     ],
     alternatives: ['/data-vis-g6'],
   },
+  {
+    path: '/data-platform-metric-lineage',
+    positioning: '指标血缘图谱：沿依赖看指标来源与影响面的溯源分析界面',
+    needs: [
+      { text: '改了指标口径后看会影响哪些看板', level: 'fits' },
+      { text: '追溯一个复合指标来自哪张事实表', level: 'fits' },
+      { text: '查某个指标被哪些下游报表引用', level: 'fits' },
+    ],
+    alternatives: ['/data-platform-metric-catalog'],
+  },
 
   /* ================= Vue 深入 ================= */
   {

@@ -36,6 +36,42 @@ interface DagreGraphLike {
 }
 
 /**
+ * 建边前的局部环校验（纯函数，不改入参、无副作用）：
+ * 仅沿已有 depends 边从 to 出发做可达性遍历，若能到达 from，
+ * 则加入 from→to 会与已有边构成有向环，返回 true。
+ * 自引用与悬空边由调用方现有逻辑处理，本函数不重复判定。
+ */
+const wouldCreateCycle = (edges: LineageEdge[], from: string, to: string): boolean => {
+  const adjacency = new Map<string, string[]>();
+  edges.forEach((edge) => {
+    if (edge.type !== 'depends') {
+      return;
+    }
+    const targets = adjacency.get(edge.source) ?? [];
+    targets.push(edge.target);
+    adjacency.set(edge.source, targets);
+  });
+
+  const visited = new Set<string>([to]);
+  const queue: string[] = [to];
+  let cursor = 0;
+  while (cursor < queue.length) {
+    const current = queue[cursor];
+    cursor += 1;
+    if (current === from) {
+      return true;
+    }
+    (adjacency.get(current) ?? []).forEach((next) => {
+      if (!visited.has(next)) {
+        visited.add(next);
+        queue.push(next);
+      }
+    });
+  }
+  return false;
+};
+
+/**
  * 由指标详情列表构建全量血缘图。
  * 节点 / 边均按 id 去重，遍历顺序跟随输入顺序，结果稳定可复现。
  */
@@ -110,6 +146,10 @@ export const buildLineageGraph = (metrics: MetricDetail[]): LineageGraph => {
     (metric.refMetrics ?? []).forEach((refCode) => {
       // 悬空引用与自引用不入图，避免产生无对应节点的边
       if (!metricCodes.has(refCode) || refCode === metric.code) {
+        return;
+      }
+      // 成环边不入图：若已有 depends 路径可从 refCode 回到本指标，则拒绝该边
+      if (wouldCreateCycle([...edgeMap.values()], metric.code, refCode)) {
         return;
       }
       addEdge({

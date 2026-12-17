@@ -122,7 +122,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { fetchMetricDetail, type MetricDetail } from '../metric-catalog/metric.api';
 import MetricDetailPanel from '../metric-catalog/components/MetricDetailPanel.vue';
-import { fetchLineageGraph, traceDownstream, traceUpstream } from './lineage.api';
+import { fetchLineageGraph, layoutGraph, traceDownstream, traceUpstream } from './lineage.api';
 import {
   lineageNodeTypeLabel,
   type LineageGraph,
@@ -171,7 +171,8 @@ const depthMax = computed(() => Math.max(1, graph.value.nodes.length));
 
 /**
  * 主题域过滤：保留该域的指标节点，以及与这些指标直接相连的事实表 / 维度 / 主题域节点；
- * 过滤后无任何边相连的节点被剔除。未选主题域时直接返回原图（含 dagre 坐标）。
+ * 过滤后无任何边相连的节点被剔除；过滤结果需重跑 layoutGraph 生成新坐标，
+ * 否则节点仍带着全图布局的旧坐标而错位稀疏。未选主题域时直接返回原图（含 dagre 坐标）。
  */
 const filteredGraph = computed<LineageGraph>(() => {
   const source = graph.value;
@@ -189,10 +190,10 @@ const filteredGraph = computed<LineageGraph>(() => {
     connectedIds.add(edge.source);
     connectedIds.add(edge.target);
   });
-  return {
+  return layoutGraph({
     nodes: source.nodes.filter((node) => connectedIds.has(node.id)),
     edges,
-  };
+  });
 });
 
 /** 图与表共用同一份追溯结果：先按方向求传递闭包，再按深度截断并升序排列 */

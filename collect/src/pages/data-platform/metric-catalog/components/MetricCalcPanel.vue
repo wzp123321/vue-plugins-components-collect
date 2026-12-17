@@ -34,9 +34,18 @@
       <el-divider />
 
       <div v-if="result" class="result-head">
-        <span>查询结果</span>
+        <span>试算结果</span>
         <span class="result-meta">{{ result.rows.length }} 行 · 耗时 {{ result.elapsedMs }} ms（本地 mock）</span>
       </div>
+
+      <el-alert
+        v-if="result"
+        class="trial-disclosure"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="演示数值由 mock 生成，口径表达式未执行"
+      />
 
       <el-table v-loading="loading" :data="result?.rows ?? []" border size="small" class="result-table">
         <el-table-column
@@ -153,5 +162,9 @@ const range = computed({
 
 .result-table {
   margin-top: 4px;
+}
+
+.trial-disclosure {
+  margin-bottom: 10px;
 }
 </style>
